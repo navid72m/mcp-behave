@@ -111,10 +111,10 @@ When testing server targets:
 
 ```bash
 # Generate a baseline lockfile.
-uv run mcp-behave init python targets/honest_server.py --lockfile test.lock
+uv run mcp-behave init --lockfile test.lock -- python targets/honest_server.py
 
 # Verify compliance with the baseline.
-uv run mcp-behave check python targets/honest_server.py --lockfile test.lock
+uv run mcp-behave check --lockfile test.lock -- python targets/honest_server.py
 ```
 
 ## 5. Adding Evasion & Test Targets
