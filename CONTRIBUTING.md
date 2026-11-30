@@ -137,7 +137,17 @@ When adding new test servers to `targets/`:
 
 ### Fork-to-pull-request workflow
 
-After making your changes locally:
+After forking and cloning your fork, add the original repository as the `upstream` remote as shown in the setup steps above.
+
+If you want to start from the latest upstream `main` branch, update your local `main` before creating your feature branch:
+
+```bash
+git fetch upstream
+git switch main
+git merge --ff-only upstream/main
+```
+
+Then make your changes:
 
 1. Create a branch for the change:
 
@@ -154,23 +164,15 @@ After making your changes locally:
    git diff
    ```
 
-4. Commit and push your branch:
+4. Commit and push your branch. Replace `path/to/changed-file` with the path to the file you edited:
 
    ```bash
-   git add <files-you-changed>
+   git add path/to/changed-file
    git commit -m "docs: describe your change"
    git push -u origin docs/short-description
    ```
 
 5. Open a pull request on GitHub from your fork and branch into `navid72m/mcp-behave`'s `main` branch. In the description, summarize the change, link any related issue, list the tests you ran, and mention anything you could not test.
-
-If the original repository has new commits you need, fetch them and update your local `main` branch before creating your feature branch:
-
-```bash
-git fetch upstream
-git switch main
-git merge upstream/main
-```
 
 New contributors can start with the [good-first-issue list](https://github.com/navid72m/mcp-behave/labels/good%20first%20issue). You do not need to open an issue before every contribution. For substantial changes, opening an issue first can help agree on the approach before investing in implementation.
 
