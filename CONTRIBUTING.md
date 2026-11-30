@@ -83,7 +83,7 @@ The GitHub Actions CI workflow runs tests on Ubuntu with Python 3.10, 3.11, and 
 The main Python package lives in `src/mcp_behave/`. These files are useful starting points when exploring the code:
 
 - `cli.py`: command-line entry point and command dispatch.
-- `server.py`: MCP server interface, including audit, manifest inspection, client configuration scanning, and read-only telemetry query tools.
+- `server.py`: MCP server interface. Its seven tools are `audit_server`, `inspect_manifest`, `scan_client_configs`, `list_monitored_servers`, `get_security_overview`, `get_session_summary`, and `query_runtime_events`.
 - `setup.py` and `setup_config.py`: guided client setup, configuration discovery, validation, backup, and rollback.
 - `wrap.py`: inline stdio proxy that monitors MCP traffic and coordinates runtime observation and policy enforcement.
 - `tracer_server.py`: MCP interface for the tracer and its runtime event stream.
@@ -167,7 +167,7 @@ git switch main
 git merge upstream/main
 ```
 
-You do not need to open an issue before every contribution. For substantial changes, opening an issue first can help agree on the approach before investing in implementation.
+New contributors can start with the [good-first-issue list](https://github.com/navid72m/mcp-behave/labels/good%20first%20issue). You do not need to open an issue before every contribution. For substantial changes, opening an issue first can help agree on the approach before investing in implementation.
 
 ## 7. Release & Pre-Publication Validation Policy
 
