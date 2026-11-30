@@ -17,6 +17,8 @@ Please read the [Code of Conduct](CODE_OF_CONDUCT.md) before participating. For 
 - A C compiler for native tracing components (`clang` on macOS; `gcc` or `clang` on Linux)
 - On Linux, `strace` for the tracing tests
 
+The test suite is currently validated in CI on Linux and macOS, not native Windows. Some project modules use Unix-only features, including `fcntl`, so test collection may fail on native Windows. If you are developing on Windows, use WSL2 with a Linux distribution to run the test suite.
+
 On Ubuntu or Debian, install the Linux tracing dependency with:
 
 ```bash
@@ -84,17 +86,20 @@ The main Python package lives in `src/mcp_behave/`. These files are useful start
 
 - `cli.py`: command-line entry point and command dispatch.
 - `server.py`: MCP server interface. Its seven tools are `audit_server`, `inspect_manifest`, `scan_client_configs`, `list_monitored_servers`, `get_security_overview`, `get_session_summary`, and `query_runtime_events`.
-- `setup.py` and `setup_config.py`: guided client setup, configuration discovery, validation, backup, and rollback.
+- `setup.py`, `setup_config.py`, and `install.py`: guided client setup, configuration discovery, validation, backup, rollback, and client installation management.
 - `wrap.py`: inline stdio proxy that monitors MCP traffic and coordinates runtime observation and policy enforcement.
-- `tracer_server.py`: MCP interface for the tracer and its runtime event stream.
-- `probe.py`: controlled server probing and process setup.
-- `launcher.py`: process launch preparation and platform-specific executable handling.
-- `linux_tracer.c` and `macos_tracer.c`: native tracing/interposition components for Linux and macOS.
+- `probe.py`, `launcher.py`, `tracer_server.py`, and `analyze.py`: target process startup, native tracing, event collection, and behavioral trace analysis.
+- `inspect.py` and `lint.py`: live inspection of correlated MCP and operating-system activity, and offline static manifest checks.
+- `attribution.py`, `events.py`, and `bus.py`: request attribution, behavioral event definitions, and event distribution.
+- `enforce.py`, `sandbox.py`, and `seatbelt.py`: runtime policy enforcement, container isolation, and macOS sandbox profile support.
+- `ebpf/`: Linux eBPF-based runtime event collection.
+- `canary.py` and `heuristics.py`: canary token tracking and reusable security-content heuristics.
+- `identity.py`, `manifest.py`, `approve.py`, and `lockfile.py`: package identity checks, manifest handling, approval of behavioral changes, and behavioral baseline generation and regression checking.
+- `config.py` and `config_scanner.py`: project configuration and MCP client configuration scanning.
 - `telemetry.py` and `telemetry_query.py`: telemetry storage and bounded, read-only queries over retained events.
-- `events.py` and `bus.py`: event definitions and event distribution.
-- `scanner.py`, `config_scanner.py`, and `manifest.py`: behavioral scanning, client configuration scanning, and manifest handling.
-- `lockfile.py`: behavioral lockfile generation and regression checking.
 - `report.py`, `scorecard.py`, and `sarif.py`: audit reporting, security scoring, and SARIF output.
+- `push.py`: submission of JSON audit results to the mcp-behave dashboard.
+- `linux_tracer.c` and `macos_tracer.c`: native tracing/interposition components for Linux and macOS.
 - `tests/`: automated tests, including unit, integration, regression, and platform-specific coverage.
 - `targets/` and `fixtures/`: test targets and supporting test data.
 
