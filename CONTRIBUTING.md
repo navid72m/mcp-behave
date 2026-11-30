@@ -15,23 +15,44 @@ Please read the [Code of Conduct](CODE_OF_CONDUCT.md) before participating. For 
 - Python 3.10, 3.11, or 3.12
 - `uv` ([installation instructions](https://docs.astral.sh/uv/getting-started/installation/))
 - A C compiler for native tracing components (`clang` on macOS; `gcc` or `clang` on Linux)
+- On Linux, `strace` for the tracing tests
 
-### Clone and install
-
-Fork the repository on GitHub, then clone your fork:
+On Ubuntu or Debian, install the Linux tracing dependency with:
 
 ```bash
-git clone https://github.com/<YOUR-GITHUB-USERNAME>/mcp-behave.git
-cd mcp-behave
-
-# Add the original repository as the upstream remote.
-git remote add upstream https://github.com/navid72m/mcp-behave.git
-
-# Install the project and its test dependencies.
-uv sync --extra test
+sudo apt-get update
+sudo apt-get install -y strace
 ```
 
-The `test` optional dependency group currently installs `pytest`. The project dependencies and optional groups are declared in `pyproject.toml`.
+On macOS, install the Xcode Command Line Tools if a C compiler is not already available:
+
+```bash
+xcode-select --install
+```
+
+### Fork, clone, and install
+
+1. Fork [`navid72m/mcp-behave`](https://github.com/navid72m/mcp-behave) on GitHub.
+2. Clone your fork, replacing `YOUR-GITHUB-USERNAME` with your GitHub username:
+
+   ```bash
+   git clone https://github.com/YOUR-GITHUB-USERNAME/mcp-behave.git
+   cd mcp-behave
+   ```
+
+3. Add the original repository as the `upstream` remote:
+
+   ```bash
+   git remote add upstream https://github.com/navid72m/mcp-behave.git
+   ```
+
+4. Install the project and its test dependencies:
+
+   ```bash
+   uv sync --extra test
+   ```
+
+The `test` optional dependency group currently installs `pytest`. Project dependencies and optional groups are declared in `pyproject.toml`. If you already have an `upstream` remote, do not add it a second time.
 
 ## 2. Running Tests
 
@@ -55,11 +76,11 @@ You can also select tests by keyword:
 uv run pytest -k "lockfile or canary"
 ```
 
-If a test fails, check whether it is related to your change and include the failure details in your pull request. Some tests exercise platform-specific tracing behavior, so note the operating system when reporting platform-dependent results.
+The GitHub Actions CI workflow runs tests on Ubuntu with Python 3.10, 3.11, and 3.12, and on macOS with Python 3.12. Linux CI installs `strace` before running the suite. The workflow also builds the distribution and checks its package metadata. If a test fails locally, include the command, operating system, Python version, and relevant failure output when reporting the problem. Do not describe a test run as passing unless you ran it.
 
 ## 3. Architecture & Codebase Map
 
-The main Python package lives in `src/mcp_behave/`. The following files are useful starting points:
+The main Python package lives in `src/mcp_behave/`. These files are useful starting points when exploring the code:
 
 - `cli.py`: command-line entry point and command dispatch.
 - `server.py`: MCP server interface, including audit, manifest inspection, client configuration scanning, and read-only telemetry query tools.
@@ -77,7 +98,7 @@ The main Python package lives in `src/mcp_behave/`. The following files are usef
 - `tests/`: automated tests, including unit, integration, regression, and platform-specific coverage.
 - `targets/` and `fixtures/`: test targets and supporting test data.
 
-The package is larger than this map, so use the filenames and tests as entry points when tracing a particular feature.
+This is an orientation map, not an exhaustive module reference. For a feature, start with the relevant module and follow its related tests.
 
 ## 4. Behavioral Lockfiles in Development
 
@@ -102,25 +123,33 @@ When adding new test servers to `targets/`:
 
 ## 6. Pull Request Guidelines
 
-1. **Tests pass:** Run the relevant focused tests and, when practical, the full `uv run pytest` suite.
-2. **Preserve comments & docs:** Maintain existing docstrings and explanatory comments.
-3. **No host contamination:** New tests must never access real user credentials or host files. Always rely on canary isolation or `tmp_path`.
-4. **Clean commits:** Use conventional commit messages (`feat:`, `fix:`, `docs:`, `test:`).
-5. **Explain behavior changes:** Include the threat scenario or user-facing behavior your change addresses, plus any known limitations.
+1. **Run relevant tests:** Run focused tests for the code you changed and, when practical, the full `uv run pytest` suite. Include the commands and results in your pull request.
+2. **Preserve comments and documentation:** Maintain useful docstrings and explanatory comments.
+3. **Avoid host contamination:** New tests must never access real user credentials or unrelated host files. Use the project's canary isolation or pytest's `tmp_path` fixture.
+4. **Use clear commits:** Conventional commit prefixes such as `feat:`, `fix:`, `docs:`, and `test:` are preferred.
+5. **Explain behavior changes:** Describe the threat scenario or user-facing behavior your change addresses, along with known limitations.
 6. **Keep changes focused:** Prefer a small pull request that is straightforward to review.
 
 ### Fork-to-pull-request workflow
 
-1. Create a fork of `navid72m/mcp-behave` on GitHub and clone your fork locally.
-2. Add the original repository as the `upstream` remote if you have not already done so.
-3. Create a branch for your change:
+After making your changes locally:
+
+1. Create a branch for the change:
 
    ```bash
    git switch -c docs/short-description
    ```
 
-4. Make your changes and run the relevant tests.
-5. Commit and push your branch:
+2. Make the change and run the relevant tests.
+3. Review the files you changed:
+
+   ```bash
+   git status
+   git diff --check
+   git diff
+   ```
+
+4. Commit and push your branch:
 
    ```bash
    git add <files-you-changed>
@@ -128,13 +157,21 @@ When adding new test servers to `targets/`:
    git push -u origin docs/short-description
    ```
 
-6. Open a pull request on GitHub from your fork and branch into `navid72m/mcp-behave`'s `main` branch. Describe what changed and which tests you ran.
+5. Open a pull request on GitHub from your fork and branch into `navid72m/mcp-behave`'s `main` branch. In the description, summarize the change, link any related issue, list the tests you ran, and mention anything you could not test.
+
+If the original repository has new commits you need, fetch them and update your local `main` branch before creating your feature branch:
+
+```bash
+git fetch upstream
+git switch main
+git merge upstream/main
+```
 
 You do not need to open an issue before every contribution. For substantial changes, opening an issue first can help agree on the approach before investing in implementation.
 
 ## 7. Release & Pre-Publication Validation Policy
 
-No `mcp-behave` release may be published to PyPI, npm, or the MCP Registry without first passing the mandatory pre-publication validation gate documented in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md):
+No `mcp-behave` release may be published to PyPI, npm, or the MCP Registry without first passing the mandatory pre-publication validation gate documented in [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md):
 
 1. All focused regression tests and full macOS/Linux suites pass, with independent Codex review approval.
 2. Distribution artifacts (wheel, sdist, npm tarball) are built locally and their commit, tree, and SHA-256 hashes are recorded.
