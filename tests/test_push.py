@@ -130,3 +130,60 @@ def test_missing_token_returns_2(monkeypatch, tmp_path, capsys):
     assert rc == 2
     err = capsys.readouterr().err
     assert "--token" in err
+def _fail_if_post_called(*args, **kwargs):
+    raise AssertionError("push._post must not be called during offline/invalid runs")
+
+
+def test_dry_run_never_posts_and_never_leaks_token(monkeypatch, tmp_path, capsys):
+    f = tmp_path / "audit.json"
+    f.write_text(json.dumps(SAMPLE_REPORT))
+    monkeypatch.setattr(push, "_post", _fail_if_post_called)
+
+    secret_token = "synthetic-secret-token-987654321"
+    rc = push.main(
+        [
+            str(f),
+            "--dry-run",
+            "--dashboard-url",
+            "https://dashboard.invalid",
+            "--token",
+            secret_token,
+            "--server-name",
+            "offline-server",
+        ]
+    )
+
+    assert rc == 0
+    captured = capsys.readouterr()
+    parsed = json.loads(captured.out)
+    assert parsed["server"]["name"] == "offline-server"
+    assert secret_token not in captured.out
+    assert secret_token not in captured.err
+
+
+def test_missing_dashboard_url_returns_2_without_posting(monkeypatch, tmp_path, capsys):
+    f = tmp_path / "audit.json"
+    f.write_text(json.dumps(SAMPLE_REPORT))
+    monkeypatch.delenv("MCP_BEHAVE_DASHBOARD_URL", raising=False)
+    monkeypatch.delenv("MCP_BEHAVE_TOKEN", raising=False)
+    monkeypatch.setattr(push, "_post", _fail_if_post_called)
+
+    rc = push.main([str(f), "--token", "synthetic-token-only"])
+
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "--dashboard-url" in err
+
+
+def test_missing_token_with_cleared_env_returns_2_without_posting(monkeypatch, tmp_path, capsys):
+    f = tmp_path / "audit.json"
+    f.write_text(json.dumps(SAMPLE_REPORT))
+    monkeypatch.delenv("MCP_BEHAVE_DASHBOARD_URL", raising=False)
+    monkeypatch.delenv("MCP_BEHAVE_TOKEN", raising=False)
+    monkeypatch.setattr(push, "_post", _fail_if_post_called)
+
+    rc = push.main([str(f), "--dashboard-url", "https://dashboard.invalid"])
+
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "--token" in err
