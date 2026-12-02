@@ -14,11 +14,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/capability.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+
+static void drop_privileges_post_attach(void) {
+    /* Prevent non-root ptrace / proc mem inspection */
+    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    /* Drop effective & permitted capabilities now that BPF fds are open and attached */
+    struct __user_cap_header_struct hdr = {
+        .version = _LINUX_CAPABILITY_VERSION_3,
+        .pid = 0,
+    };
+    struct __user_cap_data_struct data[2] = {{0}};
+    (void)syscall(SYS_capset, &hdr, data);
+}
 
 static inline unsigned long long mono_ns(void) {
     struct timespec ts;
@@ -316,8 +331,9 @@ int main(int argc, char **argv) {
     epoll_ctl(epfd, EPOLL_CTL_ADD, g_sig_efd, &ev_sig);
 
     unsigned long long t_reg1 = mono_ns();
+    drop_privileges_post_attach();
 
-    /* Emit readiness only after load, attach, PID registration, and ringbuf setup succeed */
+    /* Emit readiness only after load, attach, PID registration, ringbuf setup, and cap drop succeed */
     fprintf(stderr, "{\"ready\":true,\"pid\":%u,\"programs\":%d}\n", target_pid, link_cnt);
     fflush(stderr);
     unsigned long long t_poll0 = mono_ns();

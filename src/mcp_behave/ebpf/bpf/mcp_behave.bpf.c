@@ -204,10 +204,17 @@ int handle_process_exit(struct trace_event_raw_sched_process_template *ctx) {
     bpf_map_delete_elem(&inflight_openat, &pid_tgid);
     bpf_map_delete_elem(&inflight_connect, &pid_tgid);
 
-    /* Only remove TGID when main thread / group leader exits; remove sub-thread TID if tracked */
+    /* Only remove TGID when the last thread in the thread group exits */
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
+    int nr_threads = BPF_CORE_READ(task, signal, nr_threads);
+    if (nr_threads > 1) {
+        if (tid != tgid) {
+            bpf_map_delete_elem(&target_pids, &tid);
+        }
+        return 0;
+    }
     if (tid != tgid) {
         bpf_map_delete_elem(&target_pids, &tid);
-        return 0;
     }
     bpf_map_delete_elem(&target_pids, &tgid);
 

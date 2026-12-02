@@ -45,16 +45,19 @@ def parse_ebpf_json_record(
     *,
     session_id: Optional[str] = None,
     server_id: Optional[str] = None,
+    mono_to_wall_offset: Optional[float] = None,
 ) -> Optional[BehavioralEvent]:
     """Convert a single NDJSON record from mcp-behave-ebpf-collector into a BehavioralEvent."""
     ev_type = rec.get("event")
     ts_ns = rec.get("timestamp_ns")
-    ts_s = ts_ns / 1_000_000_000.0 if ts_ns else time.time()
+    mono_ts = ts_ns / 1_000_000_000.0 if ts_ns else time.monotonic()
+    wall_ts = (mono_ts + mono_to_wall_offset) if (ts_ns and mono_to_wall_offset is not None) else time.time()
     extra = {
         "tid": rec.get("tid"),
         "attempt": bool(rec.get("attempt", 0)),
         "truncated": bool(rec.get("truncated", 0)),
         "schema_version": rec.get("schema_version"),
+        "monotonic_ts": mono_ts,
     }
 
     if ev_type == "file_open":
@@ -67,7 +70,7 @@ def parse_ebpf_json_record(
             target=rec.get("path"),
             flags=oct(flags_int),
             return_code=rec.get("return_code"),
-            timestamp=ts_s,
+            timestamp=wall_ts,
             source="ebpf",
             session_id=session_id,
             server_id=server_id,
@@ -81,7 +84,7 @@ def parse_ebpf_json_record(
             destination_ip=rec.get("ip") or None,
             destination_port=rec.get("port"),
             return_code=rec.get("return_code"),
-            timestamp=ts_s,
+            timestamp=wall_ts,
             source="ebpf",
             session_id=session_id,
             server_id=server_id,
@@ -94,7 +97,7 @@ def parse_ebpf_json_record(
             process=rec.get("comm"),
             target=rec.get("path"),
             return_code=rec.get("return_code"),
-            timestamp=ts_s,
+            timestamp=wall_ts,
             source="ebpf",
             session_id=session_id,
             server_id=server_id,
@@ -106,7 +109,7 @@ def parse_ebpf_json_record(
             pid=rec.get("pid"),
             process=rec.get("comm"),
             target=rec.get("path"),
-            timestamp=ts_s,
+            timestamp=wall_ts,
             source="ebpf",
             session_id=session_id,
             server_id=server_id,
@@ -118,7 +121,7 @@ def parse_ebpf_json_record(
             pid=rec.get("pid"),
             ppid=rec.get("ppid"),
             process=rec.get("comm"),
-            timestamp=ts_s,
+            timestamp=wall_ts,
             source="ebpf",
             session_id=session_id,
             server_id=server_id,
@@ -129,7 +132,7 @@ def parse_ebpf_json_record(
             event="process_exit",
             pid=rec.get("pid"),
             process=rec.get("comm"),
-            timestamp=ts_s,
+            timestamp=wall_ts,
             source="ebpf",
             session_id=session_id,
             server_id=server_id,
@@ -138,8 +141,30 @@ def parse_ebpf_json_record(
     return None
 
 
-def _discover_descendant_pids(root_pid: int) -> list[int]:
-    """Best-effort discovery of live descendant PIDs via /proc for bounded recovery."""
+def _read_proc_identity(pid: int) -> Optional[tuple[int, int]]:
+    """Return (starttime_ticks, uid) for pid from /proc, or None if unavailable."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            stat_line = f.read()
+        rparen = stat_line.rfind(")")
+        if rparen < 0:
+            return None
+        fields = stat_line[rparen + 2 :].split()
+        # field 22 in /proc/<pid>/stat is index 19 after ') ' (field 3 is index 0)
+        starttime = int(fields[19])
+        uid = -1
+        with open(f"/proc/{pid}/status", encoding="utf-8") as sf:
+            for line in sf:
+                if line.startswith("Uid:"):
+                    uid = int(line.split()[1])
+                    break
+        return (starttime, uid)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _discover_descendant_pids(root_pid: int, root_identity: Optional[tuple[int, int]] = None) -> list[int]:
+    """Discover live descendant PIDs via /proc, filtering out improbable PID-reused entries."""
     pids = [root_pid]
     seen = {root_pid}
     queue = [root_pid]
@@ -157,6 +182,10 @@ def _discover_descendant_pids(root_pid: int) -> list[int]:
                     for tok in f.read().split():
                         cpid = int(tok)
                         if cpid > 0 and cpid not in seen:
+                            if root_identity is not None:
+                                c_id = _read_proc_identity(cpid)
+                                if c_id is None or c_id[0] < root_identity[0] or c_id[1] != root_identity[1]:
+                                    continue
                             seen.add(cpid)
                             pids.append(cpid)
                             queue.append(cpid)
@@ -186,9 +215,12 @@ class EbpfWrapMonitor:
 
         self.state: str = STATE_INITIALIZING
         self.historical_coverage_degraded: bool = False
+        self.recovered_scope_uncertain: bool = False
         self.observation_gaps: list[dict[str, Any]] = []
         self.loss_status: str = "unknown"
         self.recovery_attempts: int = 0
+        self._mono_to_wall_offset: float = time.time() - time.monotonic()
+        self._target_identity: Optional[tuple[int, int]] = None
 
         self.events_received: int = 0
         self.ringbuf_drops: int = 0
@@ -331,6 +363,7 @@ class EbpfWrapMonitor:
 
         target_pid = int(pid_bytes.decode("utf-8").strip())
         self._target_pid = target_pid
+        self._target_identity = _read_proc_identity(target_pid)
 
         try:
             await self._spawn_collector([target_pid])
@@ -371,7 +404,12 @@ class EbpfWrapMonitor:
                 except json.JSONDecodeError:
                     self.invalid_records += 1
                     continue
-                evt = parse_ebpf_json_record(rec, session_id=self.session_id, server_id=self.server_id)
+                evt = parse_ebpf_json_record(
+                    rec,
+                    session_id=self.session_id,
+                    server_id=self.server_id,
+                    mono_to_wall_offset=self._mono_to_wall_offset,
+                )
                 if evt is not None:
                     self.on_event_fn(evt)
         except asyncio.CancelledError:
@@ -426,29 +464,32 @@ class EbpfWrapMonitor:
             except Exception:
                 pass
 
-        # Bounded recovery if target is still alive
+        # Bounded recovery if target identity is verified intact
         if self._target_pid and self.recovery_attempts < self.max_recoveries:
-            try:
-                os.kill(self._target_pid, 0)
-                target_alive = True
-            except OSError:
-                target_alive = False
-
-            if target_alive:
+            cur_id = _read_proc_identity(self._target_pid)
+            identity_ok = (
+                cur_id is not None
+                and (self._target_identity is None or cur_id == self._target_identity)
+            )
+            if identity_ok:
                 self.state = STATE_RECOVERING
                 self.recovery_attempts += 1
+                self.recovered_scope_uncertain = True
                 try:
-                    pids = _discover_descendant_pids(self._target_pid)
+                    pids = _discover_descendant_pids(self._target_pid, self._target_identity)
                     await self._spawn_collector(pids)
                     gap["end_ts"] = time.time()
                     self.state = STATE_ACTIVE
-                    # historical_coverage_degraded remains True permanently!
+                    # historical_coverage_degraded & recovered_scope_uncertain remain True permanently!
                     if self.on_recovered_fn:
                         self.on_recovered_fn(self.recovery_attempts)
                     return
                 except Exception:
                     self.state = STATE_FAILED
                     return
+            else:
+                self.recovered_scope_uncertain = True
+                self.state = STATE_FAILED
         else:
             self.state = STATE_FAILED
 
@@ -514,6 +555,7 @@ class EbpfWrapMonitor:
             "backend": "ebpf",
             "state": self.state,
             "historical_coverage_degraded": self.historical_coverage_degraded,
+            "recovered_scope_uncertain": self.recovered_scope_uncertain,
             "observation_gaps": list(self.observation_gaps),
             "loss_status": self.loss_status,
             "shutdown_reconciled": self.shutdown_reconciled,

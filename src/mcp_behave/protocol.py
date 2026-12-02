@@ -375,6 +375,10 @@ class ProtocolMonitor:
     def _attribute_boundary(self, method: str, *args, **kwargs) -> None:
         actions = getattr(self._boundary_local, "actions", None)
         if actions is None:
+            if method == "on_tool_call_start" and "start_mono" not in kwargs:
+                kwargs = {**kwargs, "start_mono": time.monotonic()}
+            elif method == "on_tool_call_end" and "end_mono" not in kwargs:
+                kwargs = {**kwargs, "end_mono": time.monotonic()}
             getattr(self.attribution_engine, method)(*args, **kwargs)
         else:
             actions.append((method, args, kwargs))
@@ -384,6 +388,10 @@ class ProtocolMonitor:
         for method, args, kwargs in actions:
             if method == "on_tool_call_start":
                 args = (*args[:2], time.time())
+                if "start_mono" not in kwargs:
+                    kwargs = {**kwargs, "start_mono": time.monotonic()}
+            elif method == "on_tool_call_end" and "end_mono" not in kwargs:
+                kwargs = {**kwargs, "end_mono": time.monotonic()}
             getattr(self.attribution_engine, method)(*args, **kwargs)
 
     def _worker_loop(self) -> None:
