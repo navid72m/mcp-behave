@@ -1,0 +1,63 @@
+{
+  "total_events": 2705,
+  "kinds": {
+    "session_start": 1,
+    "sandbox_status": 1,
+    "os_tracing": 3,
+    "process_exec": 31,
+    "file_open": 2591,
+    "protocol_request": 5,
+    "file_write": 2,
+    "protocol_response": 5,
+    "protocol_notification": 1,
+    "manifest_baseline": 1,
+    "attribution_gap": 1,
+    "process_fork": 30,
+    "process_exit": 31,
+    "blind_spot": 1,
+    "session_end": 1
+  },
+  "attribution_gaps": 1,
+  "os_tracing_transitions": [
+    {
+      "status": "active",
+      "reason": "ebpf_ready",
+      "backend": "interposition"
+    },
+    {
+      "status": "recovered_with_historical_gap",
+      "backend": "ebpf",
+      "recovery_attempt": 1,
+      "historical_coverage_degraded": true
+    },
+    {
+      "backend": "ebpf",
+      "state": "STOPPED",
+      "historical_coverage_degraded": true,
+      "recovered_scope_uncertain": true,
+      "observation_gaps": [
+        {
+          "start_ts": 1796209386.1301045,
+          "end_ts": 1796209386.1519492,
+          "reason": "collector_exited_unexpectedly_rc_-9"
+        }
+      ],
+      "loss_status": "unknown",
+      "shutdown_reconciled": true,
+      "collector_rc": 0,
+      "recovery_attempts": 1,
+      "events_received": 2,
+      "ringbuf_drops": 0,
+      "map_insert_fails": 0,
+      "inflight_drops": 0,
+      "invalid_records": 0
+    }
+  ],
+  "session_end": {
+    "exit_code": 0,
+    "sig": null,
+    "os_tracing_final": "partial",
+    "dropped_records": 0,
+    "telemetry_complete": false
+  }
+}
