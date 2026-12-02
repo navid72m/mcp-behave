@@ -29,6 +29,7 @@ static inline unsigned long long mono_ns(void) {
 #include "bpf/mcp_behave.h"
 
 #define MAX_LINKS 16
+#define MAX_INIT_PIDS 256
 
 static volatile sig_atomic_t g_exiting = 0;
 static int g_sig_efd = -1;
@@ -150,24 +151,34 @@ static void read_percpu_stats(int stats_fd, unsigned long long out_stats[MCP_STA
 }
 
 static void usage(const char *prog) {
-    fprintf(stderr, "Usage: %s --bpf-obj <path> --pid <tgid> [--out <jsonl_path>]\n", prog);
+    fprintf(stderr, "Usage: %s --bpf-obj <path> --pid <tgid[,tgid...]> [--out <jsonl_path>]\n", prog);
 }
 
 int main(int argc, char **argv) {
     const char *bpf_obj_path = NULL;
     const char *out_path = NULL;
-    unsigned int target_pid = 0;
+    unsigned int target_pids[MAX_INIT_PIDS];
+    int num_target_pids = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--bpf-obj") == 0 && i + 1 < argc) {
             bpf_obj_path = argv[++i];
         } else if (strcmp(argv[i], "--pid") == 0 && i + 1 < argc) {
-            long p = strtol(argv[++i], NULL, 10);
-            if (p <= 0) {
-                fprintf(stderr, "Invalid --pid\n");
-                return 2;
+            const char *arg = argv[++i];
+            char *dup = strdup(arg);
+            if (!dup) return 2;
+            char *tok = strtok(dup, ",");
+            while (tok && num_target_pids < MAX_INIT_PIDS) {
+                long p = strtol(tok, NULL, 10);
+                if (p <= 0) {
+                    fprintf(stderr, "Invalid --pid: %s\n", tok);
+                    free(dup);
+                    return 2;
+                }
+                target_pids[num_target_pids++] = (unsigned int)p;
+                tok = strtok(NULL, ",");
             }
-            target_pid = (unsigned int)p;
+            free(dup);
         } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
             out_path = argv[++i];
         } else {
@@ -176,10 +187,11 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (!bpf_obj_path || target_pid == 0) {
+    if (!bpf_obj_path || num_target_pids == 0) {
         usage(argv[0]);
         return 2;
     }
+    unsigned int target_pid = target_pids[0];
 
     if (out_path && strcmp(out_path, "-") != 0) {
         g_out = fopen(out_path, "a");
@@ -266,15 +278,19 @@ int main(int argc, char **argv) {
             unsigned int zero = 0;
             bpf_map_update_elem(pidns_cfg_fd, &zero, &cfg, BPF_ANY);
             unsigned char one_ns = 1;
-            bpf_map_update_elem(ns_pids_fd, &target_pid, &one_ns, BPF_ANY);
+            for (int k = 0; k < num_target_pids; k++) {
+                bpf_map_update_elem(ns_pids_fd, &target_pids[k], &one_ns, BPF_ANY);
+            }
         }
     }
 
     unsigned char one = 1;
-    if (bpf_map_update_elem(pids_fd, &target_pid, &one, BPF_ANY) != 0) {
-        err = -errno;
-        fprintf(stderr, "ERROR: failed to register target_pid %u: %s\n", target_pid, strerror(-err));
-        goto cleanup;
+    for (int k = 0; k < num_target_pids; k++) {
+        if (bpf_map_update_elem(pids_fd, &target_pids[k], &one, BPF_ANY) != 0) {
+            err = -errno;
+            fprintf(stderr, "ERROR: failed to register target_pid %u: %s\n", target_pids[k], strerror(-err));
+            goto cleanup;
+        }
     }
 
     struct ring_buffer *rb = ring_buffer__new(events_fd, handle_event, NULL, NULL);

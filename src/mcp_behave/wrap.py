@@ -346,6 +346,7 @@ async def run_proxy(
     fail_mode: str = "fail-closed",
     sandbox: str = "none",
     redact: bool = False,
+    tracer: str = "auto",
     stdin_reader_override: Optional[asyncio.StreamReader] = None,
     stdout_writer_override: Optional[asyncio.StreamWriter] = None,
 ) -> int:
@@ -380,7 +381,7 @@ async def run_proxy(
         wal_checkpoint_bytes=wal_checkpoint_bytes,
     )
 
-    monitor = attribution_engine = tracer_server = child_proc = spawn_task = None
+    monitor = attribution_engine = tracer_server = ebpf_monitor = child_proc = spawn_task = None
     read_transport = w_transport = w_protocol = None
     registered_signals = []
     tasks = []
@@ -737,7 +738,74 @@ async def run_proxy(
                     )
             trace_target_binary = effective_cmd[0] if effective_cmd else resolved_binary
 
-            if enable_trace:
+            use_ebpf = enable_trace and (tracer or "auto").lower() == "ebpf"
+            if use_ebpf:
+                from .ebpf import EbpfWrapMonitor
+
+                def _on_ebpf_degraded(reason: str, loss_status: str) -> None:
+                    nonlocal tracing_status, tracing_reason
+                    tracing_status = "partial"
+                    tracing_reason = reason
+                    print(
+                        f"mcp-behave wrap: WARNING eBPF collector degraded ({reason}, loss_status={loss_status}); "
+                        "MCP forwarding continues with degraded observation coverage.",
+                        file=sys.stderr,
+                    )
+                    gap_evt = BehavioralEvent(
+                        event="blind_spot",
+                        session_id=session_id,
+                        server_id=eff_server_id,
+                        kind="blind_spot",
+                        timestamp=time.time(),
+                        source="monitor",
+                        evidence_tier="observed",
+                        severity=SEVERITY_HIGH,
+                        payload={
+                            "status": "degraded",
+                            "backend": "ebpf",
+                            "reason": reason,
+                            "loss_status": loss_status,
+                            "historical_coverage_degraded": True,
+                        },
+                    )
+                    bus.publish_sync(gap_evt)
+                    telemetry.record(gap_evt)
+                    monitor._emit_alert(gap_evt)
+
+                def _on_ebpf_recovered(attempt: int) -> None:
+                    rec_evt = BehavioralEvent(
+                        event="os_tracing_status",
+                        session_id=session_id,
+                        server_id=eff_server_id,
+                        kind=KIND_OS_TRACING,
+                        timestamp=time.time(),
+                        source="monitor",
+                        evidence_tier="observed",
+                        payload={
+                            "status": "recovered_with_historical_gap",
+                            "backend": "ebpf",
+                            "recovery_attempt": attempt,
+                            "historical_coverage_degraded": True,
+                        },
+                    )
+                    bus.publish_sync(rec_evt)
+                    telemetry.record(rec_evt)
+
+                ebpf_monitor = EbpfWrapMonitor(
+                    session_id=session_id,
+                    server_id=eff_server_id,
+                    on_event_fn=on_os_event,
+                    on_degraded_fn=_on_ebpf_degraded,
+                    on_recovered_fn=_on_ebpf_recovered,
+                )
+                try:
+                    spawn_cmd = ebpf_monitor.prepare_barrier_command(spawn_cmd)
+                except RuntimeError as exc:
+                    print(f"mcp-behave wrap: {exc}", file=sys.stderr)
+                    return 2
+                tracing_status = "initializing"
+                tracing_reason = "ebpf_initializing"
+            elif enable_trace:
                 interposer_env, disabled_reason = get_tracer_environment(trace_target_binary, enable_trace=True)
                 if not disabled_reason and interposer_env:
                     tracer_server = TracerServer(session_id=session_id, on_event_fn=on_os_event, loop=loop)
@@ -797,9 +865,19 @@ async def run_proxy(
 
             # Spawn child server process in its own process group with tracer environment
             spawn_task = asyncio.create_task(spawn_child_server(
-                spawn_cmd, env=tracer_child_env, augment_path=augment_path, unwrap_shebang=enable_trace
+                spawn_cmd, env=tracer_child_env, augment_path=augment_path, unwrap_shebang=(enable_trace and not use_ebpf)
             ))
             child_proc, resolved_cmd0, resolved_sha256 = await asyncio.shield(spawn_task)
+
+            if ebpf_monitor is not None:
+                try:
+                    await ebpf_monitor.start_and_release(timeout=5.0)
+                    tracing_status = "active"
+                    tracing_reason = "ebpf_ready"
+                except Exception as exc:
+                    print(f"mcp-behave wrap: eBPF startup failed (fail-closed): {exc}", file=sys.stderr)
+                    await terminate_process_group(child_proc, grace_period=1.0)
+                    return 2
 
             if tracer_server:
                 try:
@@ -1042,6 +1120,29 @@ async def run_proxy(
 
         # Check for uninstrumented descendant processes or telemetry loss (Item 5, D1b, Mandatory Telemetry Fix, R2)
         dropped_total = 0
+        ebpf_health: Optional[Dict[str, Any]] = None
+        if ebpf_monitor is not None:
+            ebpf_health = await ebpf_monitor.stop()
+            dropped_total = (
+                ebpf_health.get("ringbuf_drops", 0)
+                + ebpf_health.get("map_insert_fails", 0)
+                + ebpf_health.get("inflight_drops", 0)
+                + ebpf_health.get("invalid_records", 0)
+            )
+            if ebpf_health.get("historical_coverage_degraded") or ebpf_health.get("loss_status") != "known_zero":
+                tracing_status = "partial"
+                partial_evt = BehavioralEvent(
+                    event="os_tracing_status",
+                    session_id=session_id,
+                    server_id=eff_server_id,
+                    kind=KIND_OS_TRACING,
+                    timestamp=time.time(),
+                    source="monitor",
+                    evidence_tier="observed",
+                    payload=ebpf_health,
+                )
+                await bus.publish(partial_evt)
+                telemetry.record(partial_evt)
         if tracer_server:
             _finalize_tracer_drain()
             uninstrumented = tracer_server.get_uninstrumented_descendants(grace_period=0.0)
@@ -1152,6 +1253,15 @@ async def run_proxy(
 
         return exit_code
     finally:
+        if ebpf_monitor is not None:
+            if ebpf_monitor._proc is not None and ebpf_monitor._proc.returncode is None:
+                _close("ebpf_monitor_sync_cleanup", ebpf_monitor._cleanup_sync_files)
+                try:
+                    await asyncio.wait_for(ebpf_monitor.stop(), timeout=3.0)
+                except Exception:
+                    pass
+            else:
+                _close("ebpf_monitor_sync_cleanup", ebpf_monitor._cleanup_sync_files)
         if tracer_server is not None:
             _finalize_tracer_drain()
             if os.path.lexists(tracer_server.sock_path):
@@ -1287,6 +1397,10 @@ def main_wrap(argv: Optional[List[str]] = None) -> int:
         "--no-trace", action="store_true",
         help="Disable low-level OS syscall tracing (runs protocol-only monitoring).",
     )
+    parser.add_argument(
+        "--tracer", choices=["auto", "ebpf", "preload", "dylib", "none"], default="auto",
+        help="OS tracer backend (default: auto). 'ebpf' uses experimental Linux kernel eBPF continuous monitoring.",
+    )
 
     args = parser.parse_args(wrap_args)
 
@@ -1316,10 +1430,11 @@ def main_wrap(argv: Optional[List[str]] = None) -> int:
             enable_content_scan=not args.no_content_scan,
             lockfile_path=args.lockfile,
             enforce=args.enforce,
-            enable_trace=not args.no_trace,
+            enable_trace=(not args.no_trace) and (args.tracer != "none"),
             fail_mode=args.fail_mode,
             sandbox=args.sandbox,
             redact=args.redact,
+            tracer=args.tracer,
         ))
     except KeyboardInterrupt:
         return 130
