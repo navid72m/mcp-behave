@@ -31,6 +31,8 @@
 #include <dlfcn.h>
 #include <sys/syscall.h>
 #include <errno.h>
+#include <sched.h>
+#include <time.h>
 
 extern char **environ;
 
@@ -126,6 +128,28 @@ static void init_sink(void) {
     }
 }
 
+static ssize_t send_dgram_bounded(int fd, const char *buf, size_t len) {
+    ssize_t w = send(fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+    if (w >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+        return w;
+    }
+    /* Linux net.unix.max_dgram_qlen defaults to 10; brief bounded yield lets the
+     * parent asyncio loop drain startup bursts without hiding real stalls. */
+    for (int attempt = 0; attempt < 20; attempt++) {
+        if (attempt < 4) {
+            sched_yield();
+        } else {
+            struct timespec ts = {0, 100000}; /* 100 us */
+            nanosleep(&ts, NULL);
+        }
+        w = send(fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (w >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+            return w;
+        }
+    }
+    return -1;
+}
+
 static void emit(const char *buf, size_t len) {
     if (g_trace_fd < 0) {
         init_sink();
@@ -138,7 +162,7 @@ static void emit(const char *buf, size_t len) {
         if (dn > 0) {
             ssize_t dw;
             if (g_is_socket) {
-                dw = send(g_trace_fd, drop_msg, (size_t)dn, MSG_DONTWAIT | MSG_NOSIGNAL);
+                dw = send_dgram_bounded(g_trace_fd, drop_msg, (size_t)dn);
             } else {
 #ifdef SYS_write
                 dw = (ssize_t)syscall(SYS_write, g_trace_fd, drop_msg, (size_t)dn);
@@ -161,7 +185,7 @@ static void emit(const char *buf, size_t len) {
 
     ssize_t w;
     if (g_is_socket) {
-        w = send(g_trace_fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        w = send_dgram_bounded(g_trace_fd, buf, len);
     } else {
 #ifdef SYS_write
         w = (ssize_t)syscall(SYS_write, g_trace_fd, buf, len);
