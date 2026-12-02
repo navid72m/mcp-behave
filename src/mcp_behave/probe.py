@@ -3,7 +3,7 @@ prompts) with synthesized inputs, and record both the server's self-declared
 manifest and the raw syscall trace of what it actually did.
 
 No judgements here -- that's report.py."""
-import asyncio, hashlib, json, os, pathlib, platform, re, shutil, signal, sys, tempfile
+import asyncio, hashlib, json, os, pathlib, platform, re, shutil, signal, sys, tempfile, time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, Optional, Tuple
 from mcp import ClientSession, StdioServerParameters
@@ -1934,7 +1934,9 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
             params = StdioServerParameters(command=server_cmd[0], args=server_cmd[1:],
                                            env=cleaned_env)
 
+        t_stdio_enter = time.monotonic_ns()
         async with stdio_client(params) as (read, write):
+            t_pid_wait0 = time.monotonic_ns()
             if ebpf_collector is not None and ebpf_pid_file and ebpf_go_file:
                 pid_deadline = asyncio.get_event_loop().time() + 5.0
                 while not os.path.exists(ebpf_pid_file):
@@ -1943,17 +1945,31 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
                     await asyncio.sleep(0.01)
                 with open(ebpf_pid_file, encoding="utf-8") as pf:
                     target_pid = int(pf.read().strip())
+                t_col0 = time.monotonic_ns()
                 ebpf_collector.start(target_pid=target_pid)
                 open(ebpf_go_file, "w", encoding="utf-8").close()
+                t_go = time.monotonic_ns()
+            else:
+                t_col0 = t_go = t_pid_wait0
 
+            t_ex0 = time.monotonic_ns()
             async with ClientSession(read, write) as session:
                 tools_meta, resources_meta, prompts_meta, stats, tool_outputs, tool_history = await _exercise(
                     session, call_timeout, fuzz=fuzz, trace_file=target_trace_file, rounds=rounds,
                     server_cmd=server_cmd, probe_profile=probe_profile)
+            t_ex1 = time.monotonic_ns()
 
         if ebpf_collector is not None:
+            t_stop_all0 = time.monotonic_ns()
             ebpf_events = ebpf_collector.stop()
+            t_trace_w0 = time.monotonic_ns()
             health = ebpf_collector.health
+            health["probe_timings_ms"] = {
+                "barrier_spawn_to_pid_ms": round((t_col0 - t_stdio_enter) / 1e6, 3),
+                "collector_start_ms": round((t_go - t_col0) / 1e6, 3),
+                "mcp_exercise_ms": round((t_ex1 - t_ex0) / 1e6, 3),
+                "collector_stop_and_decode_ms": round((t_trace_w0 - t_stop_all0) / 1e6, 3),
+            }
             stats["ebpf_health"] = health
             with open(target_trace_file, "a", encoding="utf-8") as tf:
                 for evt in ebpf_events:
@@ -1967,6 +1983,7 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
                         tf.write(f"U {evt.target}\n")
                     elif evt.event == "process_exec" and evt.target:
                         tf.write(f"X {evt.target}\n")
+            health["probe_timings_ms"]["trace_log_write_ms"] = round((time.monotonic_ns() - t_trace_w0) / 1e6, 3)
             if not health.get("ready") or health.get("collector_rc") not in (0, None):
                 syscalls_available = False
 

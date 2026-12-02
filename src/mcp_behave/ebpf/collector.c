@@ -15,7 +15,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+static inline unsigned long long mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
+}
 
 #include "bpf/mcp_behave.h"
 
@@ -184,7 +191,9 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
+    unsigned long long t_main0 = mono_ns();
     struct bpf_object *obj = bpf_object__open_file(bpf_obj_path, NULL);
+    unsigned long long t_open1 = mono_ns();
     if (!obj) {
         fprintf(stderr, "ERROR: bpf_object__open_file(%s) failed: %s\n", bpf_obj_path, strerror(errno));
         if (g_out && g_out != stdout) fclose(g_out);
@@ -192,6 +201,7 @@ int main(int argc, char **argv) {
     }
 
     int err = bpf_object__load(obj);
+    unsigned long long t_load1 = mono_ns();
     if (err) {
         fprintf(stderr, "ERROR: bpf_object__load failed: %d (%s)\n", err, strerror(-err));
         bpf_object__close(obj);
@@ -216,6 +226,7 @@ int main(int argc, char **argv) {
         }
         links[link_cnt++] = lnk;
     }
+    unsigned long long t_attach1 = mono_ns();
 
     int pids_fd = bpf_object__find_map_fd_by_name(obj, "target_pids");
     int ns_pids_fd = bpf_object__find_map_fd_by_name(obj, "target_ns_pids");
@@ -264,10 +275,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "ERROR: ring_buffer__new failed: %s\n", strerror(-err));
         goto cleanup;
     }
+    unsigned long long t_reg1 = mono_ns();
 
     /* Emit readiness only after load, attach, PID registration, and ringbuf setup succeed */
     fprintf(stderr, "{\"ready\":true,\"pid\":%u,\"programs\":%d}\n", target_pid, link_cnt);
     fflush(stderr);
+    unsigned long long t_poll0 = mono_ns();
 
     while (!g_exiting) {
         int n = ring_buffer__poll(rb, 50);
@@ -278,29 +291,49 @@ int main(int argc, char **argv) {
             break;
         }
     }
+    unsigned long long t_drain0 = mono_ns();
 
     /* Final drain on shutdown */
     ring_buffer__consume(rb);
     fflush(g_out ? g_out : stdout);
+    unsigned long long t_drain1 = mono_ns();
 
     unsigned long long final_stats[MCP_STAT_MAX];
     read_percpu_stats(stats_fd, final_stats);
+    unsigned long long t_stats1 = mono_ns();
+
+    ring_buffer__free(rb);
+    for (int i = 0; i < link_cnt; i++) {
+        bpf_link__destroy(links[i]);
+    }
+    link_cnt = 0;
+    bpf_object__close(obj);
+    obj = NULL;
+    unsigned long long t_clean1 = mono_ns();
+
     fprintf(stderr,
-            "{\"shutdown\":true,\"events_received\":%llu,\"ringbuf_drops\":%llu,\"map_insert_fails\":%llu,\"inflight_drops\":%llu,\"invalid_records\":%llu}\n",
+            "{\"shutdown\":true,\"events_received\":%llu,\"ringbuf_drops\":%llu,\"map_insert_fails\":%llu,\"inflight_drops\":%llu,\"invalid_records\":%llu,"
+            "\"timings_us\":{\"open_us\":%llu,\"load_us\":%llu,\"attach_us\":%llu,\"reg_rb_us\":%llu,\"poll_us\":%llu,\"drain_us\":%llu,\"stats_us\":%llu,\"cleanup_us\":%llu}}\n",
             g_events_received,
             final_stats[MCP_STAT_RINGBUF_DROPS],
             final_stats[MCP_STAT_MAP_INSERT_FAILS],
             final_stats[MCP_STAT_INFLIGHT_DROPS],
-            g_invalid_records);
+            g_invalid_records,
+            (t_open1 - t_main0) / 1000ULL,
+            (t_load1 - t_open1) / 1000ULL,
+            (t_attach1 - t_load1) / 1000ULL,
+            (t_reg1 - t_attach1) / 1000ULL,
+            (t_drain0 - t_poll0) / 1000ULL,
+            (t_drain1 - t_drain0) / 1000ULL,
+            (t_stats1 - t_drain1) / 1000ULL,
+            (t_clean1 - t_stats1) / 1000ULL);
     fflush(stderr);
-
-    ring_buffer__free(rb);
 
 cleanup:
     for (int i = 0; i < link_cnt; i++) {
         bpf_link__destroy(links[i]);
     }
-    bpf_object__close(obj);
+    if (obj) bpf_object__close(obj);
     if (g_out && g_out != stdout) {
         fclose(g_out);
     }

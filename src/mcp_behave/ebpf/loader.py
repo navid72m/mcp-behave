@@ -301,6 +301,7 @@ class EbpfCollector:
             open(self.raw_jsonl_path, "w", encoding="utf-8").close()
 
         self._target_pid = target_pid
+        t_spawn0 = time.monotonic_ns()
         self._proc = subprocess.Popen(
             [collector_bin, "--bpf-obj", bpf_obj, "--pid", str(target_pid), "--out", self.raw_jsonl_path],
             stdin=subprocess.DEVNULL,
@@ -331,6 +332,8 @@ class EbpfCollector:
                         break
                 except json.JSONDecodeError:
                     pass
+        t_ready1 = time.monotonic_ns()
+        self.health["py_collector_start_ms"] = round((t_ready1 - t_spawn0) / 1e6, 3)
 
         if not ready:
             rc = self._proc.poll()
@@ -453,6 +456,7 @@ class EbpfCollector:
     def stop(self) -> list[BehavioralEvent]:
         """Stop tracing, drain ring buffer, reconcile loss counters, and return BehavioralEvents."""
         self._running = False
+        t_stop0 = time.monotonic_ns()
         if self._proc is not None:
             if self._proc.poll() is None:
                 self._proc.send_signal(signal.SIGTERM)
@@ -461,6 +465,8 @@ class EbpfCollector:
             except subprocess.TimeoutExpired:
                 self._proc.kill()
                 _, cerr = self._proc.communicate(timeout=2)
+            t_proc_done = time.monotonic_ns()
+            self.health["py_collector_stop_ms"] = round((t_proc_done - t_stop0) / 1e6, 3)
             self.health["collector_rc"] = self._proc.returncode
             reconciled = False
             for line in (cerr or "").splitlines():
@@ -470,7 +476,7 @@ class EbpfCollector:
                         msg = json.loads(line)
                         if msg.get("shutdown") is True:
                             reconciled = True
-                            for k in ("events_received", "ringbuf_drops", "map_insert_fails", "inflight_drops", "invalid_records"):
+                            for k in ("events_received", "ringbuf_drops", "map_insert_fails", "inflight_drops", "invalid_records", "timings_us"):
                                 if k in msg:
                                     self.health[k] = msg[k]
                     except json.JSONDecodeError:
@@ -489,7 +495,9 @@ class EbpfCollector:
                 self.health["loss_status"] = "known_zero"
             self._proc = None
 
+        t_parse0 = time.monotonic_ns()
         parsed = self._parse_raw_jsonl()
+        self.health["py_jsonl_decode_ms"] = round((time.monotonic_ns() - t_parse0) / 1e6, 3)
         with self._lock:
             self.events.extend(parsed)
             result = list(self.events)
