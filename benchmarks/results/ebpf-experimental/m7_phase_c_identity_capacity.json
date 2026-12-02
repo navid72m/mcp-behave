@@ -1,0 +1,70 @@
+{
+  "lifecycle": {
+    "pthread_exit": {
+      "exit_code": 0,
+      "total_events": 11,
+      "exit_events": 1,
+      "marker_observed": true
+    },
+    "rapid_churn": {
+      "exit_code": 0,
+      "total_events": 105,
+      "exit_events": 1,
+      "marker_observed": true
+    },
+    "nonleader_exec": {
+      "exit_code": 0,
+      "total_events": 19,
+      "exit_events": 2,
+      "marker_observed": true
+    },
+    "multithreaded_fork": {
+      "exit_code": 0,
+      "total_events": 9,
+      "exit_events": 2,
+      "marker_observed": true
+    }
+  },
+  "capacity_study": [
+    {
+      "max_completed_calls": 256,
+      "retained": 256,
+      "evicted": 11744,
+      "calls_12k_ms": 149.79,
+      "lookup_p50_us": 14.17,
+      "lookup_p95_us": 17.83,
+      "lookup_p99_us": 20.29,
+      "peak_mem_kib": 145.5
+    },
+    {
+      "max_completed_calls": 1024,
+      "retained": 1024,
+      "evicted": 10976,
+      "calls_12k_ms": 129.51,
+      "lookup_p50_us": 28.0,
+      "lookup_p95_us": 34.5,
+      "lookup_p99_us": 46.5,
+      "peak_mem_kib": 423.5
+    },
+    {
+      "max_completed_calls": 4096,
+      "retained": 4096,
+      "evicted": 7904,
+      "calls_12k_ms": 123.96,
+      "lookup_p50_us": 82.9,
+      "lookup_p95_us": 98.21,
+      "lookup_p99_us": 109.29,
+      "peak_mem_kib": 1598.2
+    },
+    {
+      "max_completed_calls": 10000,
+      "retained": 10000,
+      "evicted": 2000,
+      "calls_12k_ms": 118.33,
+      "lookup_p50_us": 190.4,
+      "lookup_p95_us": 217.59,
+      "lookup_p99_us": 242.59,
+      "peak_mem_kib": 3854.4
+    }
+  ]
+}

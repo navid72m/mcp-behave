@@ -646,13 +646,20 @@ class AttributionEngine:
                     return event, violations
 
                 if total_matches == 1:
+                    evicted_overlap_risk = (
+                        self._evicted_before_mono is not None
+                        and obs_mono <= self._evicted_before_mono
+                    )
                     if active_matches:
                         ctx = active_matches[0]
+                        is_corr = degraded or evicted_overlap_risk
                         event.current_tool = ctx.tool_name
                         event.request_id = ctx.request_id
-                        event.evidence_tier = EVIDENCE_TIER_CORRELATED if degraded else EVIDENCE_TIER_OBSERVED
-                        if degraded:
+                        event.evidence_tier = EVIDENCE_TIER_CORRELATED if is_corr else EVIDENCE_TIER_OBSERVED
+                        if is_corr:
                             event.payload["attribution_incomplete"] = True
+                        if evicted_overlap_risk:
+                            event.payload["evicted_overlap_risk"] = True
                         event.payload["current_tool"] = ctx.tool_name
                         event.payload["request_id"] = ctx.request_id
                         trunc_evt = self._record_context_event_locked(ctx, event, now)
@@ -662,8 +669,8 @@ class AttributionEngine:
                             self._evaluate_tool_policies(
                                 ctx,
                                 event,
-                                is_correlated=degraded,
-                                attribution_incomplete=degraded,
+                                is_correlated=is_corr,
+                                attribution_incomplete=is_corr,
                             )
                         )
                     else:
@@ -674,8 +681,10 @@ class AttributionEngine:
                         event.payload["current_tool"] = c_rec.tool_name
                         event.payload["request_id"] = c_rec.request_id
                         event.payload["late_completed_call_attribution"] = True
-                        if degraded:
+                        if degraded or evicted_overlap_risk:
                             event.payload["attribution_incomplete"] = True
+                        if evicted_overlap_risk:
+                            event.payload["evicted_overlap_risk"] = True
                     return event, violations
 
                 # Multiple active/completed candidates overlap obs_mono -> ambiguous!
