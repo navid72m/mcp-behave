@@ -1,0 +1,268 @@
+{
+  "none": {
+    "tracer": "none",
+    "timings": {
+      "init_ms": 15.38,
+      "io_calls": 500,
+      "io_p50_ms": 0.34,
+      "io_p95_ms": 1.417,
+      "io_p99_ms": 3.856,
+      "total_loop_ms": 258.28
+    },
+    "top_cumtime": [
+      {
+        "file": "wrap.py",
+        "line": 291,
+        "func": "_close",
+        "ncalls": 7,
+        "tottime_ms": 0.94,
+        "cumtime_ms": 604.69
+      },
+      {
+        "file": "wrap.py",
+        "line": 323,
+        "func": "run_proxy",
+        "ncalls": 7,
+        "tottime_ms": 0.18,
+        "cumtime_ms": 331.98
+      },
+      {
+        "file": "threading.py",
+        "line": 1115,
+        "func": "join",
+        "ncalls": 2,
+        "tottime_ms": 0.01,
+        "cumtime_ms": 318.95
+      },
+      {
+        "file": "threading.py",
+        "line": 1153,
+        "func": "_wait_for_tstate_lock",
+        "ncalls": 2,
+        "tottime_ms": 0.04,
+        "cumtime_ms": 318.93
+      },
+      {
+        "file": "~",
+        "line": 0,
+        "func": "<method 'acquire' of '_thread.lock' objects>",
+        "ncalls": 7662,
+        "tottime_ms": 12.55,
+        "cumtime_ms": 313.52
+      },
+      {
+        "file": "telemetry.py",
+        "line": 717,
+        "func": "close",
+        "ncalls": 1,
+        "tottime_ms": 0.0,
+        "cumtime_ms": 308.28
+      },
+      {
+        "file": "threading.py",
+        "line": 1016,
+        "func": "_bootstrap",
+        "ncalls": 2,
+        "tottime_ms": 0.02,
+        "cumtime_ms": 307.44
+      },
+      {
+        "file": "threading.py",
+        "line": 1056,
+        "func": "_bootstrap_inner",
+        "ncalls": 2,
+        "tottime_ms": 0.02,
+        "cumtime_ms": 307.4
+      },
+      {
+        "file": "base_events.py",
+        "line": 1910,
+        "func": "_run_once",
+        "ncalls": 3205,
+        "tottime_ms": 10.98,
+        "cumtime_ms": 278.79
+      },
+      {
+        "file": "protocol.py",
+        "line": 441,
+        "func": "_sync_process_line",
+        "ncalls": 1004,
+        "tottime_ms": 9.92,
+        "cumtime_ms": 134.9
+      },
+      {
+        "file": "events.py",
+        "line": 86,
+        "func": "_run",
+        "ncalls": 5044,
+        "tottime_ms": 1.99,
+        "cumtime_ms": 117.63
+      },
+      {
+        "file": "~",
+        "line": 0,
+        "func": "<method 'run' of '_contextvars.Context' objects>",
+        "ncalls": 5044,
+        "tottime_ms": 2.79,
+        "cumtime_ms": 114.41
+      },
+      {
+        "file": "protocol.py",
+        "line": 477,
+        "func": "_handle_single_message_sync",
+        "ncalls": 1004,
+        "tottime_ms": 8.06,
+        "cumtime_ms": 73.03
+      },
+      {
+        "file": "selectors.py",
+        "line": 451,
+        "func": "select",
+        "ncalls": 3206,
+        "tottime_ms": 4.57,
+        "cumtime_ms": 65.86
+      },
+      {
+        "file": "queue.py",
+        "line": 154,
+        "func": "get",
+        "ncalls": 2015,
+        "tottime_ms": 5.4,
+        "cumtime_ms": 43.04
+      }
+    ]
+  },
+  "ebpf": {
+    "tracer": "ebpf",
+    "timings": {
+      "init_ms": 47.96,
+      "io_calls": 500,
+      "io_p50_ms": 0.441,
+      "io_p95_ms": 0.868,
+      "io_p99_ms": 3.829,
+      "total_loop_ms": 274.22
+    },
+    "top_cumtime": [
+      {
+        "file": "wrap.py",
+        "line": 291,
+        "func": "_close",
+        "ncalls": 8,
+        "tottime_ms": 1.28,
+        "cumtime_ms": 748.29
+      },
+      {
+        "file": "base_events.py",
+        "line": 1910,
+        "func": "_run_once",
+        "ncalls": 3656,
+        "tottime_ms": 21.51,
+        "cumtime_ms": 415.57
+      },
+      {
+        "file": "wrap.py",
+        "line": 323,
+        "func": "run_proxy",
+        "ncalls": 11,
+        "tottime_ms": 0.18,
+        "cumtime_ms": 411.59
+      },
+      {
+        "file": "~",
+        "line": 0,
+        "func": "<method 'acquire' of '_thread.lock' objects>",
+        "ncalls": 8838,
+        "tottime_ms": 9.69,
+        "cumtime_ms": 386.22
+      },
+      {
+        "file": "threading.py",
+        "line": 1115,
+        "func": "join",
+        "ncalls": 2,
+        "tottime_ms": 0.0,
+        "cumtime_ms": 380.75
+      },
+      {
+        "file": "threading.py",
+        "line": 1153,
+        "func": "_wait_for_tstate_lock",
+        "ncalls": 2,
+        "tottime_ms": 0.02,
+        "cumtime_ms": 380.75
+      },
+      {
+        "file": "telemetry.py",
+        "line": 717,
+        "func": "close",
+        "ncalls": 1,
+        "tottime_ms": 0.0,
+        "cumtime_ms": 380.74
+      },
+      {
+        "file": "threading.py",
+        "line": 1016,
+        "func": "_bootstrap",
+        "ncalls": 2,
+        "tottime_ms": 0.03,
+        "cumtime_ms": 380.69
+      },
+      {
+        "file": "threading.py",
+        "line": 1056,
+        "func": "_bootstrap_inner",
+        "ncalls": 2,
+        "tottime_ms": 0.03,
+        "cumtime_ms": 379.89
+      },
+      {
+        "file": "events.py",
+        "line": 86,
+        "func": "_run",
+        "ncalls": 6743,
+        "tottime_ms": 2.49,
+        "cumtime_ms": 156.6
+      },
+      {
+        "file": "~",
+        "line": 0,
+        "func": "<method 'run' of '_contextvars.Context' objects>",
+        "ncalls": 6743,
+        "tottime_ms": 3.28,
+        "cumtime_ms": 152.6
+      },
+      {
+        "file": "selectors.py",
+        "line": 451,
+        "func": "select",
+        "ncalls": 3657,
+        "tottime_ms": 4.63,
+        "cumtime_ms": 112.86
+      },
+      {
+        "file": "protocol.py",
+        "line": 441,
+        "func": "_sync_process_line",
+        "ncalls": 1004,
+        "tottime_ms": 2.1,
+        "cumtime_ms": 88.7
+      },
+      {
+        "file": "~",
+        "line": 0,
+        "func": "<method 'poll' of 'select.epoll' objects>",
+        "ncalls": 3657,
+        "tottime_ms": 78.8,
+        "cumtime_ms": 78.8
+      },
+      {
+        "file": "protocol.py",
+        "line": 477,
+        "func": "_handle_single_message_sync",
+        "ncalls": 1004,
+        "tottime_ms": 6.77,
+        "cumtime_ms": 70.34
+      }
+    ]
+  }
+}
