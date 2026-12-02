@@ -664,8 +664,22 @@ def compute_audit_confidence(manifest: dict, profile: dict | None = None) -> dic
         tracer_fidelity = "LOW"
         tracer_desc = "untraced / manifest analysis only"
     elif tracer in ("ebpf", "linux-ebpf"):
-        tracer_fidelity = "HIGH"
-        tracer_desc = "Linux kernel eBPF tracepoints (CO-RE)"
+        ebpf_health = tool_stats.get("ebpf_health") or {}
+        drops = (
+            ebpf_health.get("ringbuf_drops", 0)
+            + ebpf_health.get("map_insert_fails", 0)
+            + ebpf_health.get("inflight_drops", 0)
+            + ebpf_health.get("invalid_records", 0)
+        )
+        if not ebpf_health.get("ready") or ebpf_health.get("collector_rc") not in (0, None):
+            tracer_fidelity = "LOW"
+            tracer_desc = "Linux kernel eBPF tracepoints (collector failed or incomplete)"
+        elif drops > 0:
+            tracer_fidelity = "MEDIUM"
+            tracer_desc = f"Linux kernel eBPF tracepoints (degraded: {drops} dropped/invalid events)"
+        else:
+            tracer_fidelity = "MEDIUM-HIGH"
+            tracer_desc = "Linux kernel eBPF tracepoints (experimental CO-RE)"
     elif tracer in ("dylib", "macos-dylib"):
         tracer_fidelity = "MEDIUM-HIGH"
         tracer_desc = "macOS DYLD library interposition"
@@ -687,6 +701,21 @@ def compute_audit_confidence(manifest: dict, profile: dict | None = None) -> dic
     else:
         if tracer in ("dylib", "preload", "macos-dylib", "linux-preload"):
             caveats.append("Libc interposition cannot intercept statically linked binaries (Go, musl Rust) or raw direct kernel syscalls.")
+        elif tracer in ("ebpf", "linux-ebpf"):
+            ebpf_health = tool_stats.get("ebpf_health") or {}
+            hooks = ebpf_health.get("hooked_syscalls") or []
+            drops = (
+                ebpf_health.get("ringbuf_drops", 0)
+                + ebpf_health.get("map_insert_fails", 0)
+                + ebpf_health.get("inflight_drops", 0)
+                + ebpf_health.get("invalid_records", 0)
+            )
+            caveats.append(
+                f"Experimental eBPF tracepoints ({len(hooks)} hooks): does not resolve relative dirfd paths, "
+                "hooks only selected syscalls, and user-pointer reads are subject to TOCTOU."
+            )
+            if drops > 0:
+                caveats.append(f"eBPF telemetry loss detected: {drops} dropped/invalid event(s).")
         if rounds <= 1:
             caveats.append("Single-round probing: time-delayed triggers or stateful execution paths may remain unexercised (use --probe-rounds 3).")
 

@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)
+/* Minimal real libbpf userspace collector for mcp-behave experimental eBPF backend.
+ *
+ * Loads mcp_behave.bpf.o, attaches tracepoints, registers target PID(s),
+ * consumes the kernel ring buffer, and emits JSONL events + loss accounting.
+ */
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+#include <errno.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "bpf/mcp_behave.h"
+
+#define MAX_LINKS 16
+
+static volatile sig_atomic_t g_exiting = 0;
+static FILE *g_out = NULL;
+static unsigned long long g_events_received = 0;
+static unsigned long long g_invalid_records = 0;
+
+static void handle_sig(int sig) {
+    (void)sig;
+    g_exiting = 1;
+}
+
+static int libbpf_print_cb(enum libbpf_print_level level, const char *format, va_list args) {
+    if (level == LIBBPF_DEBUG) {
+        return 0;
+    }
+    return vfprintf(stderr, format, args);
+}
+
+static void write_json_escaped(FILE *f, const char *s, size_t max_len) {
+    fputc('"', f);
+    for (size_t i = 0; i < max_len && s[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+        case '"':  fputs("\\\"", f); break;
+        case '\\': fputs("\\\\", f); break;
+        case '\b': fputs("\\b", f); break;
+        case '\f': fputs("\\f", f); break;
+        case '\n': fputs("\\n", f); break;
+        case '\r': fputs("\\r", f); break;
+        case '\t': fputs("\\t", f); break;
+        default:
+            if (c < 0x20 || c == 0x7f) {
+                fprintf(f, "\\u%04x", c);
+            } else {
+                fputc(c, f);
+            }
+            break;
+        }
+    }
+    fputc('"', f);
+}
+
+static const char *event_type_str(unsigned int t) {
+    switch (t) {
+    case MCP_EVENT_EXEC:    return "process_exec";
+    case MCP_EVENT_FORK:    return "process_fork";
+    case MCP_EVENT_OPEN:    return "file_open";
+    case MCP_EVENT_CONNECT: return "network_connect";
+    case MCP_EVENT_UNIX:    return "unix_socket_connect";
+    case MCP_EVENT_EXIT:    return "process_exit";
+    default:                return "unknown";
+    }
+}
+
+static int handle_event(void *ctx, void *data, size_t data_sz) {
+    (void)ctx;
+    if (data_sz < sizeof(struct mcp_event)) {
+        g_invalid_records++;
+        return 0;
+    }
+    const struct mcp_event *e = (const struct mcp_event *)data;
+    if (e->schema_version != MCP_EVENT_SCHEMA_VERSION) {
+        g_invalid_records++;
+        return 0;
+    }
+
+    g_events_received++;
+    FILE *out = g_out ? g_out : stdout;
+
+    char ip_buf[INET6_ADDRSTRLEN] = {0};
+    if (e->type == MCP_EVENT_CONNECT) {
+        if (e->af_family == AF_INET) {
+            struct in_addr in4 = { .s_addr = e->daddr_ipv4 };
+            inet_ntop(AF_INET, &in4, ip_buf, sizeof(ip_buf));
+        } else if (e->af_family == AF_INET6) {
+            inet_ntop(AF_INET6, e->daddr_ipv6, ip_buf, sizeof(ip_buf));
+        }
+    }
+
+    fprintf(out, "{\"schema_version\":%u,\"event\":\"%s\",\"pid\":%u,\"tid\":%u,\"ppid\":%u,\"uid\":%u,\"timestamp_ns\":%llu,\"comm\":",
+            e->schema_version, event_type_str(e->type), e->pid, e->tid, e->ppid, e->uid, e->timestamp_ns);
+    write_json_escaped(out, e->comm, TASK_COMM_LEN);
+    fprintf(out, ",\"path\":");
+    write_json_escaped(out, e->path, MAX_PATH_LEN);
+    fprintf(out, ",\"flags\":%u,\"af_family\":%u,\"port\":%u,\"ip\":",
+            e->flags, e->af_family, e->port);
+    write_json_escaped(out, ip_buf, sizeof(ip_buf));
+    fprintf(out, ",\"return_code\":%d,\"attempt\":%u,\"truncated\":%u}\n",
+            e->return_code, (unsigned int)e->attempt, (unsigned int)e->truncated);
+    fflush(out);
+    return 0;
+}
+
+static void read_percpu_stats(int stats_fd, unsigned long long out_stats[MCP_STAT_MAX]) {
+    memset(out_stats, 0, sizeof(unsigned long long) * MCP_STAT_MAX);
+    if (stats_fd < 0) return;
+
+    int nr_cpus = libbpf_num_possible_cpus();
+    if (nr_cpus <= 0) return;
+
+    unsigned long long *vals = calloc((size_t)nr_cpus, sizeof(unsigned long long));
+    if (!vals) return;
+
+    for (unsigned int key = 0; key < MCP_STAT_MAX; key++) {
+        if (bpf_map_lookup_elem(stats_fd, &key, vals) == 0) {
+            unsigned long long sum = 0;
+            for (int c = 0; c < nr_cpus; c++) {
+                sum += vals[c];
+            }
+            out_stats[key] = sum;
+        }
+    }
+    free(vals);
+}
+
+static void usage(const char *prog) {
+    fprintf(stderr, "Usage: %s --bpf-obj <path> --pid <tgid> [--out <jsonl_path>]\n", prog);
+}
+
+int main(int argc, char **argv) {
+    const char *bpf_obj_path = NULL;
+    const char *out_path = NULL;
+    unsigned int target_pid = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--bpf-obj") == 0 && i + 1 < argc) {
+            bpf_obj_path = argv[++i];
+        } else if (strcmp(argv[i], "--pid") == 0 && i + 1 < argc) {
+            long p = strtol(argv[++i], NULL, 10);
+            if (p <= 0) {
+                fprintf(stderr, "Invalid --pid\n");
+                return 2;
+            }
+            target_pid = (unsigned int)p;
+        } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
+            out_path = argv[++i];
+        } else {
+            usage(argv[0]);
+            return 2;
+        }
+    }
+
+    if (!bpf_obj_path || target_pid == 0) {
+        usage(argv[0]);
+        return 2;
+    }
+
+    if (out_path && strcmp(out_path, "-") != 0) {
+        g_out = fopen(out_path, "a");
+        if (!g_out) {
+            fprintf(stderr, "Failed to open output file %s: %s\n", out_path, strerror(errno));
+            return 1;
+        }
+    } else {
+        g_out = stdout;
+    }
+
+    libbpf_set_print(libbpf_print_cb);
+
+    struct sigaction sa = {0};
+    sa.sa_handler = handle_sig;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
+    struct bpf_object *obj = bpf_object__open_file(bpf_obj_path, NULL);
+    if (!obj) {
+        fprintf(stderr, "ERROR: bpf_object__open_file(%s) failed: %s\n", bpf_obj_path, strerror(errno));
+        if (g_out && g_out != stdout) fclose(g_out);
+        return 1;
+    }
+
+    int err = bpf_object__load(obj);
+    if (err) {
+        fprintf(stderr, "ERROR: bpf_object__load failed: %d (%s)\n", err, strerror(-err));
+        bpf_object__close(obj);
+        if (g_out && g_out != stdout) fclose(g_out);
+        return 1;
+    }
+
+    struct bpf_link *links[MAX_LINKS] = {0};
+    int link_cnt = 0;
+    struct bpf_program *prog;
+    bpf_object__for_each_program(prog, obj) {
+        if (link_cnt >= MAX_LINKS) {
+            fprintf(stderr, "ERROR: too many BPF programs\n");
+            err = -E2BIG;
+            goto cleanup;
+        }
+        struct bpf_link *lnk = bpf_program__attach(prog);
+        if (!lnk) {
+            err = -errno;
+            fprintf(stderr, "ERROR: failed to attach %s: %s\n", bpf_program__name(prog), strerror(-err));
+            goto cleanup;
+        }
+        links[link_cnt++] = lnk;
+    }
+
+    int pids_fd = bpf_object__find_map_fd_by_name(obj, "target_pids");
+    int ns_pids_fd = bpf_object__find_map_fd_by_name(obj, "target_ns_pids");
+    int pidns_cfg_fd = bpf_object__find_map_fd_by_name(obj, "pidns_cfg");
+    int events_fd = bpf_object__find_map_fd_by_name(obj, "events");
+    int stats_fd = bpf_object__find_map_fd_by_name(obj, "stats");
+    if (pids_fd < 0 || events_fd < 0 || stats_fd < 0) {
+        fprintf(stderr, "ERROR: missing expected BPF maps (target_pids/events/stats)\n");
+        err = -ENOENT;
+        goto cleanup;
+    }
+
+    /* Configure PID namespace awareness if /proc/<pid>/ns/pid is readable */
+    if (pidns_cfg_fd >= 0 && ns_pids_fd >= 0) {
+        char ns_path[64];
+        snprintf(ns_path, sizeof(ns_path), "/proc/%u/ns/pid", target_pid);
+        struct stat st;
+        if (stat(ns_path, &st) == 0) {
+            struct {
+                unsigned long long dev;
+                unsigned long long ino;
+                unsigned char enabled;
+                unsigned char _pad[7];
+            } cfg = {
+                .dev = (unsigned long long)st.st_dev,
+                .ino = (unsigned long long)st.st_ino,
+                .enabled = 1,
+            };
+            unsigned int zero = 0;
+            bpf_map_update_elem(pidns_cfg_fd, &zero, &cfg, BPF_ANY);
+            unsigned char one_ns = 1;
+            bpf_map_update_elem(ns_pids_fd, &target_pid, &one_ns, BPF_ANY);
+        }
+    }
+
+    unsigned char one = 1;
+    if (bpf_map_update_elem(pids_fd, &target_pid, &one, BPF_ANY) != 0) {
+        err = -errno;
+        fprintf(stderr, "ERROR: failed to register target_pid %u: %s\n", target_pid, strerror(-err));
+        goto cleanup;
+    }
+
+    struct ring_buffer *rb = ring_buffer__new(events_fd, handle_event, NULL, NULL);
+    if (!rb) {
+        err = -errno;
+        fprintf(stderr, "ERROR: ring_buffer__new failed: %s\n", strerror(-err));
+        goto cleanup;
+    }
+
+    /* Emit readiness only after load, attach, PID registration, and ringbuf setup succeed */
+    fprintf(stderr, "{\"ready\":true,\"pid\":%u,\"programs\":%d}\n", target_pid, link_cnt);
+    fflush(stderr);
+
+    while (!g_exiting) {
+        int n = ring_buffer__poll(rb, 50);
+        if (n < 0 && n != -EINTR) {
+            fprintf(stderr, "ERROR: ring_buffer__poll returned %d\n", n);
+            break;
+        }
+    }
+
+    /* Final drain on shutdown */
+    ring_buffer__consume(rb);
+
+    unsigned long long final_stats[MCP_STAT_MAX];
+    read_percpu_stats(stats_fd, final_stats);
+    fprintf(stderr,
+            "{\"shutdown\":true,\"events_received\":%llu,\"ringbuf_drops\":%llu,\"map_insert_fails\":%llu,\"inflight_drops\":%llu,\"invalid_records\":%llu}\n",
+            g_events_received,
+            final_stats[MCP_STAT_RINGBUF_DROPS],
+            final_stats[MCP_STAT_MAP_INSERT_FAILS],
+            final_stats[MCP_STAT_INFLIGHT_DROPS],
+            g_invalid_records);
+    fflush(stderr);
+
+    ring_buffer__free(rb);
+
+cleanup:
+    for (int i = 0; i < link_cnt; i++) {
+        bpf_link__destroy(links[i]);
+    }
+    bpf_object__close(obj);
+    if (g_out && g_out != stdout) {
+        fclose(g_out);
+    }
+    return err ? 1 : 0;
+}

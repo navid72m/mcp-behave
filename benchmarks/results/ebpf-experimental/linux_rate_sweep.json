@@ -1,0 +1,63 @@
+{
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64",
+    "container": "Docker/OrbStack ubuntu:24.04 (virtualized aarch64)",
+    "collector_uid": 0
+  },
+  "tiers": [
+    {
+      "tier": "1k_rps",
+      "requested_syscalls": 2000,
+      "target_rate": 1000,
+      "elapsed_s": 1.9863,
+      "achieved_syscall_rps": 1006.9,
+      "events_received": 2004,
+      "ringbuf_drops": 0,
+      "inflight_drops": 0,
+      "map_insert_fails": 0,
+      "invalid_records": 0,
+      "loss_pct": 0.0
+    },
+    {
+      "tier": "10k_rps",
+      "requested_syscalls": 10000,
+      "target_rate": 10000,
+      "elapsed_s": 1.0005,
+      "achieved_syscall_rps": 9994.5,
+      "events_received": 10004,
+      "ringbuf_drops": 0,
+      "inflight_drops": 0,
+      "map_insert_fails": 0,
+      "invalid_records": 0,
+      "loss_pct": 0.0
+    },
+    {
+      "tier": "50k_rps",
+      "requested_syscalls": 25000,
+      "target_rate": 50000,
+      "elapsed_s": 0.5003,
+      "achieved_syscall_rps": 49971.7,
+      "events_received": 25004,
+      "ringbuf_drops": 0,
+      "inflight_drops": 0,
+      "map_insert_fails": 0,
+      "invalid_records": 0,
+      "loss_pct": 0.0
+    },
+    {
+      "tier": "100k_or_max",
+      "requested_syscalls": 50000,
+      "target_rate": "max_unthrottled",
+      "elapsed_s": 0.0249,
+      "achieved_syscall_rps": 2006793.1,
+      "events_received": 22076,
+      "ringbuf_drops": 27928,
+      "inflight_drops": 0,
+      "map_insert_fails": 0,
+      "invalid_records": 0,
+      "loss_pct": 55.85
+    }
+  ]
+}

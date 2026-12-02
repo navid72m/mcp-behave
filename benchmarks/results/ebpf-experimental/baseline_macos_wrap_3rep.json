@@ -1,0 +1,1981 @@
+{
+  "schema_version": "1.1",
+  "environment": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "system": "Darwin",
+    "release": "25.6.0",
+    "machine": "arm64",
+    "cpu_count": 8,
+    "python_version": "3.12.7",
+    "python_executable": "/Users/seyednavidmirnourilangeroudi/mcp-behave/.venv/bin/python",
+    "python_hardened": false,
+    "native_tracer_available": true,
+    "native_tracer_env": {
+      "DYLD_INSERT_LIBRARIES": "/Users/seyednavidmirnourilangeroudi/.mcp-behave/cache/libmcpbehave_trace_f1483c68c8e49a7e.dylib"
+    },
+    "native_tracer_reason": null
+  },
+  "benchmark_config": {
+    "seed": 42,
+    "repetitions": 3,
+    "randomize_order": true,
+    "skip_equivalent_trace": false,
+    "repetition_orders": [
+      [
+        "wrap_enforce",
+        "wrap_no_trace",
+        "wrap_default",
+        "wrap_enforce_redact",
+        "direct",
+        "wrap_native_trace"
+      ],
+      [
+        "wrap_enforce",
+        "direct",
+        "wrap_default",
+        "wrap_enforce_redact",
+        "wrap_native_trace",
+        "wrap_no_trace"
+      ],
+      [
+        "wrap_enforce",
+        "wrap_no_trace",
+        "wrap_default",
+        "direct",
+        "wrap_enforce_redact",
+        "wrap_native_trace"
+      ]
+    ],
+    "warmup": 10,
+    "seq_small": 100,
+    "seq_medium": 40,
+    "seq_large": 15,
+    "conc_count": 80,
+    "concurrency": 16,
+    "medium_bytes": 10240,
+    "large_bytes": 262144,
+    "timeout_s": 30.0
+  },
+  "results": [
+    {
+      "config_id": "direct",
+      "label": "Direct (no proxy)",
+      "supported": true,
+      "equivalent_to": null,
+      "startup_ms": 21.676,
+      "workloads": {
+        "sequential_small": {
+          "count": 100,
+          "min_ms": 0.0407,
+          "p50_ms": 0.0462,
+          "p95_ms": 0.0589,
+          "p99_ms": 0.0755,
+          "max_ms": 0.099,
+          "mean_ms": 0.0478,
+          "rps": 19539.2,
+          "wall_s": 0.005118
+        },
+        "sequential_medium": {
+          "count": 40,
+          "min_ms": 0.0839,
+          "p50_ms": 0.0906,
+          "p95_ms": 0.1077,
+          "p99_ms": 0.1093,
+          "max_ms": 0.11,
+          "mean_ms": 0.0931,
+          "rps": 9229.08,
+          "wall_s": 0.004334
+        },
+        "sequential_large": {
+          "count": 15,
+          "min_ms": 1.1874,
+          "p50_ms": 1.2784,
+          "p95_ms": 1.4429,
+          "p99_ms": 1.4746,
+          "max_ms": 1.4825,
+          "mean_ms": 1.2798,
+          "rps": 640.66,
+          "wall_s": 0.023413
+        },
+        "concurrent": {
+          "count": 80,
+          "min_ms": 0.1168,
+          "p50_ms": 0.2212,
+          "p95_ms": 0.3294,
+          "p99_ms": 0.3437,
+          "max_ms": 0.3753,
+          "mean_ms": 0.2188,
+          "rps": 56779.55,
+          "wall_s": 0.001409
+        }
+      },
+      "resources": {
+        "processes_included": [
+          "mock_mcp_server"
+        ],
+        "peak_total_rss_mib": 17.75,
+        "peak_proxy_rss_mib": 0.0,
+        "peak_server_rss_mib": 17.75,
+        "total_cpu_s": 0.04,
+        "proxy_cpu_s": 0.0,
+        "server_cpu_s": 0.04,
+        "workload_wall_s": 0.0343,
+        "ps_samples": 2
+      },
+      "os_tracing_status": null,
+      "repetitions": 3,
+      "overhead": {
+        "startup_abs_ms": 0.0,
+        "startup_pct": 0.0,
+        "workloads": {
+          "sequential_small": {
+            "p50_abs_ms": 0.0,
+            "p50_pct": 0.0,
+            "p95_abs_ms": 0.0,
+            "p95_pct": 0.0
+          },
+          "sequential_medium": {
+            "p50_abs_ms": 0.0,
+            "p50_pct": 0.0,
+            "p95_abs_ms": 0.0,
+            "p95_pct": 0.0
+          },
+          "sequential_large": {
+            "p50_abs_ms": 0.0,
+            "p50_pct": 0.0,
+            "p95_abs_ms": 0.0,
+            "p95_pct": 0.0
+          },
+          "concurrent": {
+            "p50_abs_ms": 0.0,
+            "p50_pct": 0.0,
+            "p95_abs_ms": 0.0,
+            "p95_pct": 0.0
+          }
+        }
+      }
+    },
+    {
+      "config_id": "wrap_no_trace",
+      "label": "Wrap (--no-trace)",
+      "supported": true,
+      "equivalent_to": null,
+      "startup_ms": 331.69,
+      "workloads": {
+        "sequential_small": {
+          "count": 100,
+          "min_ms": 0.178,
+          "p50_ms": 0.199,
+          "p95_ms": 0.3127,
+          "p99_ms": 1.8262,
+          "max_ms": 1.9167,
+          "mean_ms": 0.2854,
+          "rps": 3429.02,
+          "wall_s": 0.029163
+        },
+        "sequential_medium": {
+          "count": 40,
+          "min_ms": 0.667,
+          "p50_ms": 0.9249,
+          "p95_ms": 1.0562,
+          "p99_ms": 16.1771,
+          "max_ms": 24.8624,
+          "mean_ms": 1.556,
+          "rps": 635.51,
+          "wall_s": 0.062941
+        },
+        "sequential_large": {
+          "count": 15,
+          "min_ms": 9.022,
+          "p50_ms": 11.5852,
+          "p95_ms": 37.4662,
+          "p99_ms": 52.463,
+          "max_ms": 56.2122,
+          "mean_ms": 16.553,
+          "rps": 59.36,
+          "wall_s": 0.25269
+        },
+        "concurrent": {
+          "count": 80,
+          "min_ms": 2.1341,
+          "p50_ms": 4.56,
+          "p95_ms": 7.4082,
+          "p99_ms": 7.4529,
+          "max_ms": 7.4764,
+          "mean_ms": 4.8624,
+          "rps": 3086.18,
+          "wall_s": 0.025922
+        }
+      },
+      "resources": {
+        "processes_included": [
+          "mcp-behave wrap (proxy)",
+          "mock_mcp_server (child)"
+        ],
+        "peak_total_rss_mib": 92.89,
+        "peak_proxy_rss_mib": 74.56,
+        "peak_server_rss_mib": 18.33,
+        "total_cpu_s": 0.61,
+        "proxy_cpu_s": 0.57,
+        "server_cpu_s": 0.04,
+        "workload_wall_s": 0.3796,
+        "ps_samples": 10
+      },
+      "os_tracing_status": {
+        "status": "disabled",
+        "reason": "disabled_by_config",
+        "backend": null
+      },
+      "repetitions": 3,
+      "overhead": {
+        "startup_abs_ms": 310.014,
+        "startup_pct": 1430.22,
+        "workloads": {
+          "sequential_small": {
+            "p50_abs_ms": 0.1528,
+            "p50_pct": 330.74,
+            "p95_abs_ms": 0.2538,
+            "p95_pct": 430.9
+          },
+          "sequential_medium": {
+            "p50_abs_ms": 0.8343,
+            "p50_pct": 920.86,
+            "p95_abs_ms": 0.9485,
+            "p95_pct": 880.69
+          },
+          "sequential_large": {
+            "p50_abs_ms": 10.3068,
+            "p50_pct": 806.23,
+            "p95_abs_ms": 36.0233,
+            "p95_pct": 2496.59
+          },
+          "concurrent": {
+            "p50_abs_ms": 4.3388,
+            "p50_pct": 1961.48,
+            "p95_abs_ms": 7.0788,
+            "p95_pct": 2149.0
+          }
+        }
+      }
+    },
+    {
+      "config_id": "wrap_default",
+      "label": "Wrap (default)",
+      "supported": true,
+      "equivalent_to": null,
+      "startup_ms": 369.793,
+      "workloads": {
+        "sequential_small": {
+          "count": 100,
+          "min_ms": 0.3173,
+          "p50_ms": 0.358,
+          "p95_ms": 0.5937,
+          "p99_ms": 2.0678,
+          "max_ms": 18.6588,
+          "mean_ms": 0.587,
+          "rps": 1688.17,
+          "wall_s": 0.059236
+        },
+        "sequential_medium": {
+          "count": 40,
+          "min_ms": 1.1105,
+          "p50_ms": 1.1748,
+          "p95_ms": 1.554,
+          "p99_ms": 14.5515,
+          "max_ms": 22.1726,
+          "mean_ms": 1.7579,
+          "rps": 562.83,
+          "wall_s": 0.07107
+        },
+        "sequential_large": {
+          "count": 15,
+          "min_ms": 12.8914,
+          "p50_ms": 13.3166,
+          "p95_ms": 36.6105,
+          "p99_ms": 43.9042,
+          "max_ms": 45.7276,
+          "mean_ms": 19.1572,
+          "rps": 51.41,
+          "wall_s": 0.29176
+        },
+        "concurrent": {
+          "count": 80,
+          "min_ms": 1.5849,
+          "p50_ms": 6.6695,
+          "p95_ms": 8.9053,
+          "p99_ms": 24.9793,
+          "max_ms": 25.446,
+          "mean_ms": 7.4354,
+          "rps": 1538.15,
+          "wall_s": 0.052011
+        }
+      },
+      "resources": {
+        "processes_included": [
+          "mcp-behave wrap (proxy)",
+          "mock_mcp_server (child)"
+        ],
+        "peak_total_rss_mib": 86.33,
+        "peak_proxy_rss_mib": 74.7,
+        "peak_server_rss_mib": 17.97,
+        "total_cpu_s": 0.66,
+        "proxy_cpu_s": 0.61,
+        "server_cpu_s": 0.05,
+        "workload_wall_s": 0.4695,
+        "ps_samples": 13
+      },
+      "os_tracing_status": {
+        "status": "active",
+        "reason": "handshake_confirmed",
+        "backend": "interposition"
+      },
+      "repetitions": 3,
+      "overhead": {
+        "startup_abs_ms": 348.117,
+        "startup_pct": 1606.0,
+        "workloads": {
+          "sequential_small": {
+            "p50_abs_ms": 0.3118,
+            "p50_pct": 674.89,
+            "p95_abs_ms": 0.5348,
+            "p95_pct": 907.98
+          },
+          "sequential_medium": {
+            "p50_abs_ms": 1.0842,
+            "p50_pct": 1196.69,
+            "p95_abs_ms": 1.4463,
+            "p95_pct": 1342.9
+          },
+          "sequential_large": {
+            "p50_abs_ms": 12.0382,
+            "p50_pct": 941.66,
+            "p95_abs_ms": 35.1676,
+            "p95_pct": 2437.29
+          },
+          "concurrent": {
+            "p50_abs_ms": 6.4483,
+            "p50_pct": 2915.14,
+            "p95_abs_ms": 8.5759,
+            "p95_pct": 2603.49
+          }
+        }
+      }
+    },
+    {
+      "config_id": "wrap_enforce",
+      "label": "Wrap (--enforce)",
+      "supported": true,
+      "equivalent_to": null,
+      "startup_ms": 397.707,
+      "workloads": {
+        "sequential_small": {
+          "count": 100,
+          "min_ms": 0.3316,
+          "p50_ms": 0.3755,
+          "p95_ms": 0.5371,
+          "p99_ms": 2.0255,
+          "max_ms": 17.7048,
+          "mean_ms": 0.5712,
+          "rps": 1734.88,
+          "wall_s": 0.057641
+        },
+        "sequential_medium": {
+          "count": 40,
+          "min_ms": 1.2424,
+          "p50_ms": 1.2923,
+          "p95_ms": 1.6871,
+          "p99_ms": 13.677,
+          "max_ms": 21.3869,
+          "mean_ms": 1.8302,
+          "rps": 540.89,
+          "wall_s": 0.073953
+        },
+        "sequential_large": {
+          "count": 15,
+          "min_ms": 16.2112,
+          "p50_ms": 17.0454,
+          "p95_ms": 50.2848,
+          "p99_ms": 55.8096,
+          "max_ms": 57.1908,
+          "mean_ms": 26.164,
+          "rps": 37.77,
+          "wall_s": 0.397137
+        },
+        "concurrent": {
+          "count": 80,
+          "min_ms": 2.0353,
+          "p50_ms": 7.3537,
+          "p95_ms": 9.6609,
+          "p99_ms": 10.3021,
+          "max_ms": 10.933,
+          "mean_ms": 7.6026,
+          "rps": 1957.34,
+          "wall_s": 0.040872
+        }
+      },
+      "resources": {
+        "processes_included": [
+          "mcp-behave wrap (proxy)",
+          "mock_mcp_server (child)"
+        ],
+        "peak_total_rss_mib": 86.86,
+        "peak_proxy_rss_mib": 72.81,
+        "peak_server_rss_mib": 17.08,
+        "total_cpu_s": 0.72,
+        "proxy_cpu_s": 0.67,
+        "server_cpu_s": 0.05,
+        "workload_wall_s": 0.5744,
+        "ps_samples": 14
+      },
+      "os_tracing_status": {
+        "status": "active",
+        "reason": "handshake_confirmed",
+        "backend": "interposition"
+      },
+      "repetitions": 3,
+      "overhead": {
+        "startup_abs_ms": 376.031,
+        "startup_pct": 1734.78,
+        "workloads": {
+          "sequential_small": {
+            "p50_abs_ms": 0.3293,
+            "p50_pct": 712.77,
+            "p95_abs_ms": 0.4782,
+            "p95_pct": 811.88
+          },
+          "sequential_medium": {
+            "p50_abs_ms": 1.2017,
+            "p50_pct": 1326.38,
+            "p95_abs_ms": 1.5794,
+            "p95_pct": 1466.48
+          },
+          "sequential_large": {
+            "p50_abs_ms": 15.767,
+            "p50_pct": 1233.34,
+            "p95_abs_ms": 48.8419,
+            "p95_pct": 3384.98
+          },
+          "concurrent": {
+            "p50_abs_ms": 7.1325,
+            "p50_pct": 3224.46,
+            "p95_abs_ms": 9.3315,
+            "p95_pct": 2832.88
+          }
+        }
+      }
+    },
+    {
+      "config_id": "wrap_enforce_redact",
+      "label": "Wrap (--enforce --redact)",
+      "supported": true,
+      "equivalent_to": null,
+      "startup_ms": 406.735,
+      "workloads": {
+        "sequential_small": {
+          "count": 100,
+          "min_ms": 0.329,
+          "p50_ms": 0.3664,
+          "p95_ms": 0.5015,
+          "p99_ms": 2.3582,
+          "max_ms": 19.7415,
+          "mean_ms": 0.632,
+          "rps": 1568.47,
+          "wall_s": 0.063756
+        },
+        "sequential_medium": {
+          "count": 40,
+          "min_ms": 1.2386,
+          "p50_ms": 1.296,
+          "p95_ms": 1.6299,
+          "p99_ms": 13.0317,
+          "max_ms": 19.6642,
+          "mean_ms": 1.7977,
+          "rps": 550.66,
+          "wall_s": 0.072641
+        },
+        "sequential_large": {
+          "count": 15,
+          "min_ms": 16.0775,
+          "p50_ms": 16.5413,
+          "p95_ms": 39.7744,
+          "p99_ms": 48.8548,
+          "max_ms": 51.125,
+          "mean_ms": 22.8196,
+          "rps": 43.24,
+          "wall_s": 0.346871
+        },
+        "concurrent": {
+          "count": 80,
+          "min_ms": 0.7837,
+          "p50_ms": 8.5724,
+          "p95_ms": 25.1744,
+          "p99_ms": 26.4746,
+          "max_ms": 27.5897,
+          "mean_ms": 10.277,
+          "rps": 1514.67,
+          "wall_s": 0.052817
+        }
+      },
+      "resources": {
+        "processes_included": [
+          "mcp-behave wrap (proxy)",
+          "mock_mcp_server (child)"
+        ],
+        "peak_total_rss_mib": 89.3,
+        "peak_proxy_rss_mib": 72.45,
+        "peak_server_rss_mib": 17.34,
+        "total_cpu_s": 0.73,
+        "proxy_cpu_s": 0.68,
+        "server_cpu_s": 0.05,
+        "workload_wall_s": 0.5593,
+        "ps_samples": 14
+      },
+      "os_tracing_status": {
+        "status": "active",
+        "reason": "handshake_confirmed",
+        "backend": "interposition"
+      },
+      "repetitions": 3,
+      "overhead": {
+        "startup_abs_ms": 385.059,
+        "startup_pct": 1776.43,
+        "workloads": {
+          "sequential_small": {
+            "p50_abs_ms": 0.3202,
+            "p50_pct": 693.07,
+            "p95_abs_ms": 0.4426,
+            "p95_pct": 751.44
+          },
+          "sequential_medium": {
+            "p50_abs_ms": 1.2054,
+            "p50_pct": 1330.46,
+            "p95_abs_ms": 1.5222,
+            "p95_pct": 1413.37
+          },
+          "sequential_large": {
+            "p50_abs_ms": 15.2629,
+            "p50_pct": 1193.91,
+            "p95_abs_ms": 38.3315,
+            "p95_pct": 2656.56
+          },
+          "concurrent": {
+            "p50_abs_ms": 8.3512,
+            "p50_pct": 3775.41,
+            "p95_abs_ms": 24.845,
+            "p95_pct": 7542.5
+          }
+        }
+      }
+    },
+    {
+      "config_id": "wrap_native_trace",
+      "label": "Wrap (native trace)",
+      "supported": true,
+      "equivalent_to": null,
+      "startup_ms": 348.631,
+      "workloads": {
+        "sequential_small": {
+          "count": 100,
+          "min_ms": 0.32,
+          "p50_ms": 0.3637,
+          "p95_ms": 0.512,
+          "p99_ms": 2.1588,
+          "max_ms": 21.4401,
+          "mean_ms": 0.6091,
+          "rps": 1627.11,
+          "wall_s": 0.061459
+        },
+        "sequential_medium": {
+          "count": 40,
+          "min_ms": 1.1039,
+          "p50_ms": 1.1597,
+          "p95_ms": 1.5211,
+          "p99_ms": 14.8435,
+          "max_ms": 22.626,
+          "mean_ms": 1.749,
+          "rps": 565.91,
+          "wall_s": 0.070682
+        },
+        "sequential_large": {
+          "count": 15,
+          "min_ms": 13.0742,
+          "p50_ms": 13.5133,
+          "p95_ms": 37.37,
+          "p99_ms": 44.9961,
+          "max_ms": 46.9027,
+          "mean_ms": 18.8117,
+          "rps": 52.32,
+          "wall_s": 0.286677
+        },
+        "concurrent": {
+          "count": 80,
+          "min_ms": 1.7743,
+          "p50_ms": 6.9204,
+          "p95_ms": 10.3819,
+          "p99_ms": 26.1069,
+          "max_ms": 26.2327,
+          "mean_ms": 7.6116,
+          "rps": 1480.69,
+          "wall_s": 0.054029
+        }
+      },
+      "resources": {
+        "processes_included": [
+          "mcp-behave wrap (proxy)",
+          "mock_mcp_server (child)"
+        ],
+        "peak_total_rss_mib": 92.56,
+        "peak_proxy_rss_mib": 76.05,
+        "peak_server_rss_mib": 17.16,
+        "total_cpu_s": 0.66,
+        "proxy_cpu_s": 0.61,
+        "server_cpu_s": 0.05,
+        "workload_wall_s": 0.4754,
+        "ps_samples": 13
+      },
+      "os_tracing_status": {
+        "status": "active",
+        "reason": "handshake_confirmed",
+        "backend": "interposition"
+      },
+      "repetitions": 3,
+      "overhead": {
+        "startup_abs_ms": 326.955,
+        "startup_pct": 1508.37,
+        "workloads": {
+          "sequential_small": {
+            "p50_abs_ms": 0.3175,
+            "p50_pct": 687.23,
+            "p95_abs_ms": 0.4531,
+            "p95_pct": 769.27
+          },
+          "sequential_medium": {
+            "p50_abs_ms": 1.0691,
+            "p50_pct": 1180.02,
+            "p95_abs_ms": 1.4134,
+            "p95_pct": 1312.35
+          },
+          "sequential_large": {
+            "p50_abs_ms": 12.2349,
+            "p50_pct": 957.05,
+            "p95_abs_ms": 35.9271,
+            "p95_pct": 2489.92
+          },
+          "concurrent": {
+            "p50_abs_ms": 6.6992,
+            "p50_pct": 3028.57,
+            "p95_abs_ms": 10.0525,
+            "p95_pct": 3051.76
+          }
+        }
+      }
+    }
+  ],
+  "raw_repetitions": [
+    [
+      {
+        "config_id": "direct",
+        "label": "Direct (no proxy)",
+        "supported": true,
+        "startup_ms": 21.676,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.0555,
+            "p50_ms": 0.058,
+            "p95_ms": 0.0683,
+            "p99_ms": 0.0808,
+            "max_ms": 0.099,
+            "mean_ms": 0.06,
+            "rps": 15655.37,
+            "wall_s": 0.006388
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 0.0982,
+            "p50_ms": 0.11,
+            "p95_ms": 0.1314,
+            "p99_ms": 0.1357,
+            "max_ms": 0.1384,
+            "mean_ms": 0.1112,
+            "rps": 7796.51,
+            "wall_s": 0.00513
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 1.1998,
+            "p50_ms": 1.376,
+            "p95_ms": 1.5083,
+            "p99_ms": 1.5604,
+            "max_ms": 1.5734,
+            "mean_ms": 1.3699,
+            "rps": 599.91,
+            "wall_s": 0.025004
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 0.1602,
+            "p50_ms": 0.2313,
+            "p95_ms": 0.4087,
+            "p99_ms": 0.4197,
+            "max_ms": 0.441,
+            "mean_ms": 0.2545,
+            "rps": 47809.95,
+            "wall_s": 0.001673
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mock_mcp_server"
+          ],
+          "peak_total_rss_mib": 18.75,
+          "peak_proxy_rss_mib": 0.0,
+          "peak_server_rss_mib": 18.75,
+          "total_cpu_s": 0.04,
+          "proxy_cpu_s": 0.0,
+          "server_cpu_s": 0.04,
+          "workload_wall_s": 0.0382,
+          "ps_samples": 2
+        },
+        "os_tracing_status": null,
+        "exit_code": 0,
+        "stderr_preview": ""
+      },
+      {
+        "config_id": "wrap_no_trace",
+        "label": "Wrap (--no-trace)",
+        "supported": true,
+        "startup_ms": 331.69,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.168,
+            "p50_ms": 0.1922,
+            "p95_ms": 0.2513,
+            "p99_ms": 1.5787,
+            "max_ms": 1.9167,
+            "mean_ms": 0.2323,
+            "rps": 4220.83,
+            "wall_s": 0.023692
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 0.6088,
+            "p50_ms": 0.9249,
+            "p95_ms": 1.0491,
+            "p99_ms": 16.1771,
+            "max_ms": 24.8624,
+            "mean_ms": 1.556,
+            "rps": 635.51,
+            "wall_s": 0.062941
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 10.0872,
+            "p50_ms": 11.5852,
+            "p95_ms": 32.8864,
+            "p99_ms": 33.2025,
+            "max_ms": 33.2815,
+            "mean_ms": 16.5093,
+            "rps": 59.5,
+            "wall_s": 0.2521
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 2.7298,
+            "p50_ms": 3.9182,
+            "p95_ms": 6.7591,
+            "p99_ms": 6.783,
+            "max_ms": 6.8018,
+            "mean_ms": 4.7407,
+            "rps": 3327.1,
+            "wall_s": 0.024045
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 92.89,
+          "peak_proxy_rss_mib": 74.56,
+          "peak_server_rss_mib": 18.55,
+          "total_cpu_s": 0.61,
+          "proxy_cpu_s": 0.57,
+          "server_cpu_s": 0.04,
+          "workload_wall_s": 0.3628,
+          "ps_samples": 10
+        },
+        "os_tracing_status": {
+          "status": "disabled",
+          "reason": "disabled_by_config",
+          "backend": null
+        },
+        "exit_code": 0,
+        "stderr_preview": ""
+      },
+      {
+        "config_id": "wrap_default",
+        "label": "Wrap (default)",
+        "supported": true,
+        "startup_ms": 394.846,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.3105,
+            "p50_ms": 0.3508,
+            "p95_ms": 0.4384,
+            "p99_ms": 1.8302,
+            "max_ms": 1.9995,
+            "mean_ms": 0.3926,
+            "rps": 2515.92,
+            "wall_s": 0.039747
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.116,
+            "p50_ms": 1.2384,
+            "p95_ms": 1.5702,
+            "p99_ms": 13.2588,
+            "max_ms": 20.0,
+            "mean_ms": 1.7449,
+            "rps": 567.03,
+            "wall_s": 0.070543
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 12.8914,
+            "p50_ms": 13.3675,
+            "p95_ms": 28.4158,
+            "p99_ms": 28.4205,
+            "max_ms": 28.4217,
+            "mean_ms": 16.7195,
+            "rps": 58.79,
+            "wall_s": 0.255142
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 1.2317,
+            "p50_ms": 8.2905,
+            "p95_ms": 23.5791,
+            "p99_ms": 24.9793,
+            "max_ms": 25.446,
+            "mean_ms": 9.8187,
+            "rps": 1538.15,
+            "wall_s": 0.052011
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 93.06,
+          "peak_proxy_rss_mib": 75.59,
+          "peak_server_rss_mib": 17.97,
+          "total_cpu_s": 0.67,
+          "proxy_cpu_s": 0.62,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.4175,
+          "ps_samples": 13
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      },
+      {
+        "config_id": "wrap_enforce",
+        "label": "Wrap (--enforce)",
+        "supported": true,
+        "startup_ms": 416.611,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.3309,
+            "p50_ms": 0.3496,
+            "p95_ms": 0.5626,
+            "p99_ms": 2.0255,
+            "max_ms": 17.7048,
+            "mean_ms": 0.5712,
+            "rps": 1734.88,
+            "wall_s": 0.057641
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.246,
+            "p50_ms": 1.321,
+            "p95_ms": 1.6871,
+            "p99_ms": 12.6962,
+            "max_ms": 18.9357,
+            "mean_ms": 1.8302,
+            "rps": 540.89,
+            "wall_s": 0.073953
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 16.2112,
+            "p50_ms": 16.6073,
+            "p95_ms": 37.7614,
+            "p99_ms": 38.3751,
+            "max_ms": 38.5285,
+            "mean_ms": 23.1314,
+            "rps": 42.66,
+            "wall_s": 0.351588
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 0.535,
+            "p50_ms": 7.3537,
+            "p95_ms": 26.3023,
+            "p99_ms": 27.6396,
+            "max_ms": 28.1162,
+            "mean_ms": 10.5898,
+            "rps": 1486.04,
+            "wall_s": 0.053835
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 84.39,
+          "peak_proxy_rss_mib": 72.81,
+          "peak_server_rss_mib": 13.91,
+          "total_cpu_s": 0.71,
+          "proxy_cpu_s": 0.66,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.5371,
+          "ps_samples": 15
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      },
+      {
+        "config_id": "wrap_enforce_redact",
+        "label": "Wrap (--enforce --redact)",
+        "supported": true,
+        "startup_ms": 406.735,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.333,
+            "p50_ms": 0.4011,
+            "p95_ms": 0.5015,
+            "p99_ms": 2.3582,
+            "max_ms": 19.7415,
+            "mean_ms": 0.632,
+            "rps": 1568.47,
+            "wall_s": 0.063756
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.2561,
+            "p50_ms": 1.3648,
+            "p95_ms": 2.4356,
+            "p99_ms": 13.5045,
+            "max_ms": 20.028,
+            "mean_ms": 1.9161,
+            "rps": 516.53,
+            "wall_s": 0.077439
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 16.0775,
+            "p50_ms": 16.4006,
+            "p95_ms": 36.6078,
+            "p99_ms": 37.1319,
+            "max_ms": 37.2629,
+            "mean_ms": 22.7205,
+            "rps": 43.44,
+            "wall_s": 0.345271
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 0.7837,
+            "p50_ms": 9.4941,
+            "p95_ms": 41.5982,
+            "p99_ms": 45.1236,
+            "max_ms": 45.2618,
+            "mean_ms": 13.8544,
+            "rps": 1098.23,
+            "wall_s": 0.072845
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 89.8,
+          "peak_proxy_rss_mib": 72.45,
+          "peak_server_rss_mib": 17.34,
+          "total_cpu_s": 0.73,
+          "proxy_cpu_s": 0.68,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.5593,
+          "ps_samples": 15
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      },
+      {
+        "config_id": "wrap_native_trace",
+        "label": "Wrap (native trace)",
+        "supported": true,
+        "startup_ms": 369.837,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.3222,
+            "p50_ms": 0.3637,
+            "p95_ms": 0.4794,
+            "p99_ms": 2.0997,
+            "max_ms": 22.431,
+            "mean_ms": 0.6091,
+            "rps": 1627.11,
+            "wall_s": 0.061459
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.1039,
+            "p50_ms": 1.1597,
+            "p95_ms": 1.4795,
+            "p99_ms": 16.3444,
+            "max_ms": 25.1573,
+            "mean_ms": 1.8043,
+            "rps": 548.72,
+            "wall_s": 0.072896
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 13.0742,
+            "p50_ms": 13.5976,
+            "p95_ms": 46.1739,
+            "p99_ms": 74.8713,
+            "max_ms": 82.0457,
+            "mean_ms": 21.1628,
+            "rps": 46.6,
+            "wall_s": 0.321878
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 1.8195,
+            "p50_ms": 6.5673,
+            "p95_ms": 10.3819,
+            "p99_ms": 26.1069,
+            "max_ms": 26.2327,
+            "mean_ms": 7.6116,
+            "rps": 1480.69,
+            "wall_s": 0.054029
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 90.62,
+          "peak_proxy_rss_mib": 74.42,
+          "peak_server_rss_mib": 17.16,
+          "total_cpu_s": 0.67,
+          "proxy_cpu_s": 0.62,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.5103,
+          "ps_samples": 13
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      }
+    ],
+    [
+      {
+        "config_id": "direct",
+        "label": "Direct (no proxy)",
+        "supported": true,
+        "startup_ms": 21.497,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.0407,
+            "p50_ms": 0.0462,
+            "p95_ms": 0.0589,
+            "p99_ms": 0.0734,
+            "max_ms": 0.1027,
+            "mean_ms": 0.0478,
+            "rps": 19539.2,
+            "wall_s": 0.005118
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 0.0839,
+            "p50_ms": 0.0906,
+            "p95_ms": 0.1077,
+            "p99_ms": 0.1093,
+            "max_ms": 0.11,
+            "mean_ms": 0.0931,
+            "rps": 9229.08,
+            "wall_s": 0.004334
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 1.1874,
+            "p50_ms": 1.2784,
+            "p95_ms": 1.3758,
+            "p99_ms": 1.383,
+            "max_ms": 1.3847,
+            "mean_ms": 1.2798,
+            "rps": 640.66,
+            "wall_s": 0.023413
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 0.0978,
+            "p50_ms": 0.2212,
+            "p95_ms": 0.3073,
+            "p99_ms": 0.3197,
+            "max_ms": 0.3466,
+            "mean_ms": 0.2149,
+            "rps": 56835.01,
+            "wall_s": 0.001408
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mock_mcp_server"
+          ],
+          "peak_total_rss_mib": 17.75,
+          "peak_proxy_rss_mib": 0.0,
+          "peak_server_rss_mib": 17.75,
+          "total_cpu_s": 0.04,
+          "proxy_cpu_s": 0.0,
+          "server_cpu_s": 0.04,
+          "workload_wall_s": 0.0343,
+          "ps_samples": 2
+        },
+        "os_tracing_status": null,
+        "exit_code": 0,
+        "stderr_preview": ""
+      },
+      {
+        "config_id": "wrap_no_trace",
+        "label": "Wrap (--no-trace)",
+        "supported": true,
+        "startup_ms": 354.281,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.189,
+            "p50_ms": 0.2473,
+            "p95_ms": 0.3127,
+            "p99_ms": 1.8262,
+            "max_ms": 1.8649,
+            "mean_ms": 0.2854,
+            "rps": 3429.02,
+            "wall_s": 0.029163
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 0.726,
+            "p50_ms": 0.945,
+            "p95_ms": 1.3963,
+            "p99_ms": 20.543,
+            "max_ms": 32.1499,
+            "mean_ms": 1.7757,
+            "rps": 557.56,
+            "wall_s": 0.071741
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 8.9027,
+            "p50_ms": 13.2426,
+            "p95_ms": 119.3835,
+            "p99_ms": 159.7667,
+            "max_ms": 169.8625,
+            "mean_ms": 34.5317,
+            "rps": 28.68,
+            "wall_s": 0.523012
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 1.9404,
+            "p50_ms": 4.56,
+            "p95_ms": 8.2313,
+            "p99_ms": 8.2688,
+            "max_ms": 8.2704,
+            "mean_ms": 5.2641,
+            "rps": 2935.54,
+            "wall_s": 0.027252
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 88.72,
+          "peak_proxy_rss_mib": 70.39,
+          "peak_server_rss_mib": 18.33,
+          "total_cpu_s": 0.64,
+          "proxy_cpu_s": 0.6,
+          "server_cpu_s": 0.04,
+          "workload_wall_s": 0.6512,
+          "ps_samples": 11
+        },
+        "os_tracing_status": {
+          "status": "disabled",
+          "reason": "disabled_by_config",
+          "backend": null
+        },
+        "exit_code": 0,
+        "stderr_preview": ""
+      },
+      {
+        "config_id": "wrap_default",
+        "label": "Wrap (default)",
+        "supported": true,
+        "startup_ms": 360.568,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.322,
+            "p50_ms": 0.3642,
+            "p95_ms": 0.6299,
+            "p99_ms": 2.0678,
+            "max_ms": 18.6588,
+            "mean_ms": 0.587,
+            "rps": 1688.17,
+            "wall_s": 0.059236
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.1105,
+            "p50_ms": 1.1711,
+            "p95_ms": 1.554,
+            "p99_ms": 32.1259,
+            "max_ms": 50.8399,
+            "mean_ms": 2.4662,
+            "rps": 402.51,
+            "wall_s": 0.099376
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 12.8551,
+            "p50_ms": 13.219,
+            "p95_ms": 36.6105,
+            "p99_ms": 43.9042,
+            "max_ms": 45.7276,
+            "mean_ms": 19.1572,
+            "rps": 51.41,
+            "wall_s": 0.29176
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 1.5849,
+            "p50_ms": 6.6695,
+            "p95_ms": 8.7547,
+            "p99_ms": 27.1004,
+            "max_ms": 27.2045,
+            "mean_ms": 7.4354,
+            "rps": 1449.64,
+            "wall_s": 0.055186
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 85.05,
+          "peak_proxy_rss_mib": 68.36,
+          "peak_server_rss_mib": 17.45,
+          "total_cpu_s": 0.66,
+          "proxy_cpu_s": 0.61,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.5056,
+          "ps_samples": 13
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      },
+      {
+        "config_id": "wrap_enforce",
+        "label": "Wrap (--enforce)",
+        "supported": true,
+        "startup_ms": 397.707,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.3316,
+            "p50_ms": 0.3845,
+            "p95_ms": 0.5371,
+            "p99_ms": 2.1247,
+            "max_ms": 19.5897,
+            "mean_ms": 0.6123,
+            "rps": 1618.59,
+            "wall_s": 0.061782
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.2424,
+            "p50_ms": 1.2923,
+            "p95_ms": 1.4172,
+            "p99_ms": 13.677,
+            "max_ms": 21.3869,
+            "mean_ms": 1.8086,
+            "rps": 547.44,
+            "wall_s": 0.073067
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 16.0082,
+            "p50_ms": 19.3313,
+            "p95_ms": 116.9737,
+            "p99_ms": 139.5942,
+            "max_ms": 145.2493,
+            "mean_ms": 35.5204,
+            "rps": 27.91,
+            "wall_s": 0.537508
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 2.0353,
+            "p50_ms": 7.2799,
+            "p95_ms": 9.652,
+            "p99_ms": 10.3021,
+            "max_ms": 10.933,
+            "mean_ms": 7.4255,
+            "rps": 2004.06,
+            "wall_s": 0.039919
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 86.86,
+          "peak_proxy_rss_mib": 70.56,
+          "peak_server_rss_mib": 17.08,
+          "total_cpu_s": 0.72,
+          "proxy_cpu_s": 0.67,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.7123,
+          "ps_samples": 14
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      },
+      {
+        "config_id": "wrap_enforce_redact",
+        "label": "Wrap (--enforce --redact)",
+        "supported": true,
+        "startup_ms": 407.329,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.3255,
+            "p50_ms": 0.3637,
+            "p95_ms": 0.4232,
+            "p99_ms": 1.7448,
+            "max_ms": 1.8968,
+            "mean_ms": 0.3984,
+            "rps": 2480.72,
+            "wall_s": 0.040311
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.2386,
+            "p50_ms": 1.2902,
+            "p95_ms": 1.6299,
+            "p99_ms": 13.0317,
+            "max_ms": 19.6642,
+            "mean_ms": 1.7977,
+            "rps": 550.66,
+            "wall_s": 0.072641
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 16.0416,
+            "p50_ms": 16.5413,
+            "p95_ms": 39.7744,
+            "p99_ms": 48.8548,
+            "max_ms": 51.125,
+            "mean_ms": 22.8196,
+            "rps": 43.24,
+            "wall_s": 0.346871
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 0.8082,
+            "p50_ms": 8.5724,
+            "p95_ms": 23.9631,
+            "p99_ms": 25.7741,
+            "max_ms": 27.5897,
+            "mean_ms": 9.9474,
+            "rps": 1514.67,
+            "wall_s": 0.052817
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 88.45,
+          "peak_proxy_rss_mib": 70.91,
+          "peak_server_rss_mib": 17.55,
+          "total_cpu_s": 0.73,
+          "proxy_cpu_s": 0.68,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.5127,
+          "ps_samples": 14
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      },
+      {
+        "config_id": "wrap_native_trace",
+        "label": "Wrap (native trace)",
+        "supported": true,
+        "startup_ms": 348.631,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.32,
+            "p50_ms": 0.3684,
+            "p95_ms": 0.5656,
+            "p99_ms": 2.1588,
+            "max_ms": 21.4401,
+            "mean_ms": 0.6205,
+            "rps": 1597.86,
+            "wall_s": 0.062584
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.1093,
+            "p50_ms": 1.162,
+            "p95_ms": 1.5342,
+            "p99_ms": 13.1118,
+            "max_ms": 19.8508,
+            "mean_ms": 1.6747,
+            "rps": 590.46,
+            "wall_s": 0.067744
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 13.1247,
+            "p50_ms": 13.4993,
+            "p95_ms": 32.7557,
+            "p99_ms": 39.2529,
+            "max_ms": 40.8772,
+            "mean_ms": 18.0502,
+            "rps": 54.51,
+            "wall_s": 0.275181
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 1.7743,
+            "p50_ms": 7.219,
+            "p95_ms": 9.4222,
+            "p99_ms": 9.534,
+            "max_ms": 9.7842,
+            "mean_ms": 7.2616,
+            "rps": 2039.23,
+            "wall_s": 0.039231
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 92.56,
+          "peak_proxy_rss_mib": 76.05,
+          "peak_server_rss_mib": 16.88,
+          "total_cpu_s": 0.65,
+          "proxy_cpu_s": 0.61,
+          "server_cpu_s": 0.04,
+          "workload_wall_s": 0.4448,
+          "ps_samples": 12
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      }
+    ],
+    [
+      {
+        "config_id": "direct",
+        "label": "Direct (no proxy)",
+        "supported": true,
+        "startup_ms": 42.931,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.0403,
+            "p50_ms": 0.0419,
+            "p95_ms": 0.0572,
+            "p99_ms": 0.0755,
+            "max_ms": 0.086,
+            "mean_ms": 0.0452,
+            "rps": 20640.9,
+            "wall_s": 0.004845
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 0.0818,
+            "p50_ms": 0.0885,
+            "p95_ms": 0.1014,
+            "p99_ms": 0.1077,
+            "max_ms": 0.1094,
+            "mean_ms": 0.0898,
+            "rps": 9507.78,
+            "wall_s": 0.004207
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 1.1803,
+            "p50_ms": 1.195,
+            "p95_ms": 1.4429,
+            "p99_ms": 1.4746,
+            "max_ms": 1.4825,
+            "mean_ms": 1.2646,
+            "rps": 650.46,
+            "wall_s": 0.023061
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 0.1168,
+            "p50_ms": 0.2135,
+            "p95_ms": 0.3294,
+            "p99_ms": 0.3437,
+            "max_ms": 0.3753,
+            "mean_ms": 0.2188,
+            "rps": 56779.55,
+            "wall_s": 0.001409
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mock_mcp_server"
+          ],
+          "peak_total_rss_mib": 17.72,
+          "peak_proxy_rss_mib": 0.0,
+          "peak_server_rss_mib": 17.72,
+          "total_cpu_s": 0.04,
+          "proxy_cpu_s": 0.0,
+          "server_cpu_s": 0.04,
+          "workload_wall_s": 0.0335,
+          "ps_samples": 2
+        },
+        "os_tracing_status": null,
+        "exit_code": 0,
+        "stderr_preview": ""
+      },
+      {
+        "config_id": "wrap_no_trace",
+        "label": "Wrap (--no-trace)",
+        "supported": true,
+        "startup_ms": 329.012,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.178,
+            "p50_ms": 0.199,
+            "p95_ms": 0.4555,
+            "p99_ms": 2.0585,
+            "max_ms": 19.602,
+            "mean_ms": 0.4387,
+            "rps": 2252.26,
+            "wall_s": 0.0444
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 0.667,
+            "p50_ms": 0.9206,
+            "p95_ms": 1.0562,
+            "p99_ms": 12.2853,
+            "max_ms": 18.4963,
+            "mean_ms": 1.3957,
+            "rps": 707.78,
+            "wall_s": 0.056515
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 9.022,
+            "p50_ms": 11.4141,
+            "p95_ms": 37.4662,
+            "p99_ms": 52.463,
+            "max_ms": 56.2122,
+            "mean_ms": 16.553,
+            "rps": 59.36,
+            "wall_s": 0.25269
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 2.1341,
+            "p50_ms": 5.4591,
+            "p95_ms": 7.4082,
+            "p99_ms": 7.4529,
+            "max_ms": 7.4764,
+            "mean_ms": 4.8624,
+            "rps": 3086.18,
+            "wall_s": 0.025922
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 94.0,
+          "peak_proxy_rss_mib": 76.36,
+          "peak_server_rss_mib": 17.64,
+          "total_cpu_s": 0.61,
+          "proxy_cpu_s": 0.57,
+          "server_cpu_s": 0.04,
+          "workload_wall_s": 0.3796,
+          "ps_samples": 10
+        },
+        "os_tracing_status": {
+          "status": "disabled",
+          "reason": "disabled_by_config",
+          "backend": null
+        },
+        "exit_code": 0,
+        "stderr_preview": ""
+      },
+      {
+        "config_id": "wrap_default",
+        "label": "Wrap (default)",
+        "supported": true,
+        "startup_ms": 369.793,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.3173,
+            "p50_ms": 0.358,
+            "p95_ms": 0.5937,
+            "p99_ms": 2.1297,
+            "max_ms": 19.774,
+            "mean_ms": 0.5928,
+            "rps": 1672.22,
+            "wall_s": 0.059801
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.1016,
+            "p50_ms": 1.1748,
+            "p95_ms": 1.5009,
+            "p99_ms": 14.5515,
+            "max_ms": 22.1726,
+            "mean_ms": 1.7579,
+            "rps": 562.83,
+            "wall_s": 0.07107
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 12.9699,
+            "p50_ms": 13.3166,
+            "p95_ms": 40.3586,
+            "p99_ms": 44.967,
+            "max_ms": 46.1191,
+            "mean_ms": 19.8303,
+            "rps": 49.67,
+            "wall_s": 0.301973
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 1.6825,
+            "p50_ms": 6.5817,
+            "p95_ms": 8.9053,
+            "p99_ms": 9.2763,
+            "max_ms": 9.8738,
+            "mean_ms": 6.8321,
+            "rps": 2183.13,
+            "wall_s": 0.036645
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 86.33,
+          "peak_proxy_rss_mib": 74.7,
+          "peak_server_rss_mib": 18.66,
+          "total_cpu_s": 0.66,
+          "proxy_cpu_s": 0.61,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.4695,
+          "ps_samples": 12
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      },
+      {
+        "config_id": "wrap_enforce",
+        "label": "Wrap (--enforce)",
+        "supported": true,
+        "startup_ms": 357.342,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.3347,
+            "p50_ms": 0.3755,
+            "p95_ms": 0.4536,
+            "p99_ms": 1.8132,
+            "max_ms": 1.9493,
+            "mean_ms": 0.4144,
+            "rps": 2384.91,
+            "wall_s": 0.04193
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.2358,
+            "p50_ms": 1.2868,
+            "p95_ms": 3.6178,
+            "p99_ms": 21.2979,
+            "max_ms": 21.5205,
+            "mean_ms": 2.3423,
+            "rps": 423.54,
+            "wall_s": 0.094441
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 16.4314,
+            "p50_ms": 17.0454,
+            "p95_ms": 50.2848,
+            "p99_ms": 55.8096,
+            "max_ms": 57.1908,
+            "mean_ms": 26.164,
+            "rps": 37.77,
+            "wall_s": 0.397137
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 2.1264,
+            "p50_ms": 7.502,
+            "p95_ms": 9.6609,
+            "p99_ms": 10.1542,
+            "max_ms": 10.7995,
+            "mean_ms": 7.6026,
+            "rps": 1957.34,
+            "wall_s": 0.040872
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 92.91,
+          "peak_proxy_rss_mib": 76.08,
+          "peak_server_rss_mib": 18.17,
+          "total_cpu_s": 0.72,
+          "proxy_cpu_s": 0.67,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.5744,
+          "ps_samples": 13
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      },
+      {
+        "config_id": "wrap_enforce_redact",
+        "label": "Wrap (--enforce --redact)",
+        "supported": true,
+        "startup_ms": 400.448,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.329,
+            "p50_ms": 0.3664,
+            "p95_ms": 0.6181,
+            "p99_ms": 2.4462,
+            "max_ms": 52.2781,
+            "mean_ms": 0.93,
+            "rps": 1069.03,
+            "wall_s": 0.093543
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.236,
+            "p50_ms": 1.296,
+            "p95_ms": 1.6204,
+            "p99_ms": 12.682,
+            "max_ms": 19.0586,
+            "mean_ms": 1.7865,
+            "rps": 554.0,
+            "wall_s": 0.072202
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 16.3765,
+            "p50_ms": 17.0077,
+            "p95_ms": 51.2035,
+            "p99_ms": 55.3723,
+            "max_ms": 56.4145,
+            "mean_ms": 26.2008,
+            "rps": 37.72,
+            "wall_s": 0.39769
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 0.4415,
+            "p50_ms": 7.1823,
+            "p95_ms": 25.1744,
+            "p99_ms": 26.4746,
+            "max_ms": 26.9492,
+            "mean_ms": 10.277,
+            "rps": 1535.2,
+            "wall_s": 0.05211
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 89.3,
+          "peak_proxy_rss_mib": 75.3,
+          "peak_server_rss_mib": 15.3,
+          "total_cpu_s": 0.72,
+          "proxy_cpu_s": 0.67,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.6156,
+          "ps_samples": 14
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      },
+      {
+        "config_id": "wrap_native_trace",
+        "label": "Wrap (native trace)",
+        "supported": true,
+        "startup_ms": 343.911,
+        "workloads": {
+          "sequential_small": {
+            "count": 100,
+            "min_ms": 0.3169,
+            "p50_ms": 0.3609,
+            "p95_ms": 0.512,
+            "p99_ms": 2.2538,
+            "max_ms": 19.7522,
+            "mean_ms": 0.6014,
+            "rps": 1647.26,
+            "wall_s": 0.060707
+          },
+          "sequential_medium": {
+            "count": 40,
+            "min_ms": 1.1006,
+            "p50_ms": 1.1593,
+            "p95_ms": 1.5211,
+            "p99_ms": 14.8435,
+            "max_ms": 22.626,
+            "mean_ms": 1.749,
+            "rps": 565.91,
+            "wall_s": 0.070682
+          },
+          "sequential_large": {
+            "count": 15,
+            "min_ms": 13.035,
+            "p50_ms": 13.5133,
+            "p95_ms": 37.37,
+            "p99_ms": 44.9961,
+            "max_ms": 46.9027,
+            "mean_ms": 18.8117,
+            "rps": 52.32,
+            "wall_s": 0.286677
+          },
+          "concurrent": {
+            "count": 80,
+            "min_ms": 1.7505,
+            "p50_ms": 6.9204,
+            "p95_ms": 28.0061,
+            "p99_ms": 29.23,
+            "max_ms": 29.6721,
+            "mean_ms": 8.8132,
+            "rps": 1396.23,
+            "wall_s": 0.057297
+          }
+        },
+        "resources": {
+          "processes_included": [
+            "mcp-behave wrap (proxy)",
+            "mock_mcp_server (child)"
+          ],
+          "peak_total_rss_mib": 92.66,
+          "peak_proxy_rss_mib": 76.59,
+          "peak_server_rss_mib": 18.17,
+          "total_cpu_s": 0.66,
+          "proxy_cpu_s": 0.61,
+          "server_cpu_s": 0.05,
+          "workload_wall_s": 0.4754,
+          "ps_samples": 13
+        },
+        "os_tracing_status": {
+          "status": "active",
+          "reason": "handshake_confirmed",
+          "backend": "interposition"
+        },
+        "exit_code": 0,
+        "stderr_preview": "mcp-behave wrap: incomplete cleanup of tracer telemetry: possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)"
+      }
+    ]
+  ]
+}
