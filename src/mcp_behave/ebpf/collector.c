@@ -109,7 +109,6 @@ static int handle_event(void *ctx, void *data, size_t data_sz) {
     write_json_escaped(out, ip_buf, sizeof(ip_buf));
     fprintf(out, ",\"return_code\":%d,\"attempt\":%u,\"truncated\":%u}\n",
             e->return_code, (unsigned int)e->attempt, (unsigned int)e->truncated);
-    fflush(out);
     return 0;
 }
 
@@ -272,7 +271,9 @@ int main(int argc, char **argv) {
 
     while (!g_exiting) {
         int n = ring_buffer__poll(rb, 50);
-        if (n < 0 && n != -EINTR) {
+        if (n > 0) {
+            fflush(g_out ? g_out : stdout);
+        } else if (n < 0 && n != -EINTR) {
             fprintf(stderr, "ERROR: ring_buffer__poll returned %d\n", n);
             break;
         }
@@ -280,6 +281,7 @@ int main(int argc, char **argv) {
 
     /* Final drain on shutdown */
     ring_buffer__consume(rb);
+    fflush(g_out ? g_out : stdout);
 
     unsigned long long final_stats[MCP_STAT_MAX];
     read_percpu_stats(stats_fd, final_stats);

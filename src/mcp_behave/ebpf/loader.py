@@ -266,6 +266,8 @@ class EbpfCollector:
         self.health: dict[str, Any] = {
             "ready": False,
             "collector_rc": None,
+            "shutdown_reconciled": False,
+            "loss_status": "unknown",
             "events_received": 0,
             "ringbuf_drops": 0,
             "map_insert_fails": 0,
@@ -460,17 +462,31 @@ class EbpfCollector:
                 self._proc.kill()
                 _, cerr = self._proc.communicate(timeout=2)
             self.health["collector_rc"] = self._proc.returncode
+            reconciled = False
             for line in (cerr or "").splitlines():
                 line = line.strip()
                 if line.startswith("{"):
                     try:
                         msg = json.loads(line)
                         if msg.get("shutdown") is True:
+                            reconciled = True
                             for k in ("events_received", "ringbuf_drops", "map_insert_fails", "inflight_drops", "invalid_records"):
                                 if k in msg:
                                     self.health[k] = msg[k]
                     except json.JSONDecodeError:
                         pass
+            self.health["shutdown_reconciled"] = reconciled
+            drops = (
+                self.health.get("ringbuf_drops", 0)
+                + self.health.get("map_insert_fails", 0)
+                + self.health.get("inflight_drops", 0)
+            )
+            if not reconciled or self.health["collector_rc"] != 0:
+                self.health["loss_status"] = "unknown"
+            elif drops > 0:
+                self.health["loss_status"] = "known_nonzero"
+            else:
+                self.health["loss_status"] = "known_zero"
             self._proc = None
 
         parsed = self._parse_raw_jsonl()

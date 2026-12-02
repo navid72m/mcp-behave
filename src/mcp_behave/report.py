@@ -671,10 +671,16 @@ def compute_audit_confidence(manifest: dict, profile: dict | None = None) -> dic
             + ebpf_health.get("inflight_drops", 0)
             + ebpf_health.get("invalid_records", 0)
         )
-        if not ebpf_health.get("ready") or ebpf_health.get("collector_rc") not in (0, None):
+        loss_status = ebpf_health.get("loss_status", "unknown")
+        if (
+            not ebpf_health.get("ready")
+            or ebpf_health.get("collector_rc") not in (0, None)
+            or not ebpf_health.get("shutdown_reconciled", False)
+            or loss_status == "unknown"
+        ):
             tracer_fidelity = "LOW"
-            tracer_desc = "Linux kernel eBPF tracepoints (collector failed or incomplete)"
-        elif drops > 0:
+            tracer_desc = "Linux kernel eBPF tracepoints (collector failed or loss unknown)"
+        elif drops > 0 or loss_status == "known_nonzero":
             tracer_fidelity = "MEDIUM"
             tracer_desc = f"Linux kernel eBPF tracepoints (degraded: {drops} dropped/invalid events)"
         else:
@@ -714,7 +720,9 @@ def compute_audit_confidence(manifest: dict, profile: dict | None = None) -> dic
                 f"Experimental eBPF tracepoints ({len(hooks)} hooks): does not resolve relative dirfd paths, "
                 "hooks only selected syscalls, and user-pointer reads are subject to TOCTOU."
             )
-            if drops > 0:
+            if ebpf_health.get("loss_status") == "unknown" or not ebpf_health.get("shutdown_reconciled", False):
+                caveats.append("eBPF telemetry loss unknown: collector terminated without final shutdown reconciliation.")
+            elif drops > 0:
                 caveats.append(f"eBPF telemetry loss detected: {drops} dropped/invalid event(s).")
         if rounds <= 1:
             caveats.append("Single-round probing: time-delayed triggers or stateful execution paths may remain unexercised (use --probe-rounds 3).")

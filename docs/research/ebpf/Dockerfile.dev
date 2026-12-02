@@ -20,6 +20,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Install project's declared Python dependencies (pinned to match host .venv)
+RUN python3 -m venv /opt/venv && \
+    /opt/venv/bin/pip install --no-cache-dir \
+      "mcp==1.30.0" \
+      "tomlkit>=0.13,<1" \
+      "pytest>=8.0"
+
+ENV PATH="/opt/venv/bin:$PATH"
+
 # Note: At container runtime, mount or initialize tracefs if not already mounted:
 #   mount -t tracefs nodev /sys/kernel/tracing || true
 # BTF is provided by the host kernel at /sys/kernel/btf/vmlinux.

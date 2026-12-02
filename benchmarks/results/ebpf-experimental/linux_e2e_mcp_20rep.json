@@ -1,0 +1,690 @@
+{
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64",
+    "container": "Docker/OrbStack ubuntu:24.04 (virtualized aarch64)"
+  },
+  "repetitions": 20,
+  "note": "20 reps characterize median/spread; not sufficient for reliable P99.",
+  "summary": {
+    "none": {
+      "audit_median_ms": 18.35,
+      "audit_p95_ms": 24.45,
+      "audit_min_ms": 15.59,
+      "audit_max_ms": 24.63,
+      "audit_stdev_ms": 2.73,
+      "overhead_vs_untraced_pct": 0.0,
+      "median_findings": 1.0
+    },
+    "preload": {
+      "audit_median_ms": 18.25,
+      "audit_p95_ms": 27.57,
+      "audit_min_ms": 16.34,
+      "audit_max_ms": 160.56,
+      "audit_stdev_ms": 31.72,
+      "overhead_vs_untraced_pct": -0.6,
+      "median_findings": 1.0
+    },
+    "strace": {
+      "audit_median_ms": 23.94,
+      "audit_p95_ms": 30.64,
+      "audit_min_ms": 21.14,
+      "audit_max_ms": 43.9,
+      "audit_stdev_ms": 5.0,
+      "overhead_vs_untraced_pct": 30.5,
+      "median_findings": 3.0
+    },
+    "ebpf": {
+      "audit_median_ms": 100.13,
+      "audit_p95_ms": 113.62,
+      "audit_min_ms": 84.74,
+      "audit_max_ms": 119.5,
+      "audit_stdev_ms": 9.78,
+      "overhead_vs_untraced_pct": 445.7,
+      "median_findings": 3.0
+    }
+  },
+  "records": [
+    {
+      "rep": 1,
+      "backend": "strace",
+      "audit_ms": 43.9,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 1,
+      "backend": "preload",
+      "audit_ms": 160.56,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 1,
+      "backend": "ebpf",
+      "audit_ms": 97.61,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 1,
+      "backend": "none",
+      "audit_ms": 22.88,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 2,
+      "backend": "ebpf",
+      "audit_ms": 101.38,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 2,
+      "backend": "strace",
+      "audit_ms": 25.36,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 2,
+      "backend": "none",
+      "audit_ms": 24.63,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 2,
+      "backend": "preload",
+      "audit_ms": 22.34,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 3,
+      "backend": "preload",
+      "audit_ms": 17.87,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 3,
+      "backend": "ebpf",
+      "audit_ms": 113.62,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 3,
+      "backend": "strace",
+      "audit_ms": 25.58,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 3,
+      "backend": "none",
+      "audit_ms": 19.12,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 4,
+      "backend": "preload",
+      "audit_ms": 21.01,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 4,
+      "backend": "strace",
+      "audit_ms": 24.61,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 4,
+      "backend": "none",
+      "audit_ms": 18.62,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 4,
+      "backend": "ebpf",
+      "audit_ms": 106.42,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 5,
+      "backend": "preload",
+      "audit_ms": 18.81,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 5,
+      "backend": "strace",
+      "audit_ms": 27.9,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 5,
+      "backend": "ebpf",
+      "audit_ms": 104.83,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 5,
+      "backend": "none",
+      "audit_ms": 19.52,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 6,
+      "backend": "preload",
+      "audit_ms": 22.61,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 6,
+      "backend": "ebpf",
+      "audit_ms": 101.11,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 6,
+      "backend": "strace",
+      "audit_ms": 22.62,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 6,
+      "backend": "none",
+      "audit_ms": 20.17,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 7,
+      "backend": "strace",
+      "audit_ms": 26.17,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 7,
+      "backend": "preload",
+      "audit_ms": 20.65,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 7,
+      "backend": "none",
+      "audit_ms": 16.5,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 7,
+      "backend": "ebpf",
+      "audit_ms": 100.94,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 8,
+      "backend": "preload",
+      "audit_ms": 18.35,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 8,
+      "backend": "ebpf",
+      "audit_ms": 108.96,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 8,
+      "backend": "none",
+      "audit_ms": 24.45,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 8,
+      "backend": "strace",
+      "audit_ms": 26.16,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 9,
+      "backend": "none",
+      "audit_ms": 19.78,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 9,
+      "backend": "strace",
+      "audit_ms": 26.53,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 9,
+      "backend": "preload",
+      "audit_ms": 27.57,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 9,
+      "backend": "ebpf",
+      "audit_ms": 119.5,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 10,
+      "backend": "strace",
+      "audit_ms": 30.64,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 10,
+      "backend": "ebpf",
+      "audit_ms": 104.79,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 10,
+      "backend": "none",
+      "audit_ms": 19.26,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 10,
+      "backend": "preload",
+      "audit_ms": 24.29,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 11,
+      "backend": "strace",
+      "audit_ms": 24.71,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 11,
+      "backend": "preload",
+      "audit_ms": 17.67,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 11,
+      "backend": "ebpf",
+      "audit_ms": 84.74,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 11,
+      "backend": "none",
+      "audit_ms": 16.5,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 12,
+      "backend": "ebpf",
+      "audit_ms": 101.84,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 12,
+      "backend": "strace",
+      "audit_ms": 23.27,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 12,
+      "backend": "preload",
+      "audit_ms": 17.1,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 12,
+      "backend": "none",
+      "audit_ms": 16.79,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 13,
+      "backend": "ebpf",
+      "audit_ms": 99.33,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 13,
+      "backend": "preload",
+      "audit_ms": 18.14,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 13,
+      "backend": "none",
+      "audit_ms": 16.97,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 13,
+      "backend": "strace",
+      "audit_ms": 21.62,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 14,
+      "backend": "strace",
+      "audit_ms": 21.99,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 14,
+      "backend": "ebpf",
+      "audit_ms": 88.68,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 14,
+      "backend": "preload",
+      "audit_ms": 16.34,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 14,
+      "backend": "none",
+      "audit_ms": 16.49,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 15,
+      "backend": "none",
+      "audit_ms": 16.21,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 15,
+      "backend": "preload",
+      "audit_ms": 16.71,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 15,
+      "backend": "ebpf",
+      "audit_ms": 84.97,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 15,
+      "backend": "strace",
+      "audit_ms": 22.65,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 16,
+      "backend": "ebpf",
+      "audit_ms": 92.92,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 16,
+      "backend": "none",
+      "audit_ms": 16.62,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 16,
+      "backend": "strace",
+      "audit_ms": 22.16,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 16,
+      "backend": "preload",
+      "audit_ms": 18.1,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 17,
+      "backend": "preload",
+      "audit_ms": 16.59,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 17,
+      "backend": "ebpf",
+      "audit_ms": 95.24,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 17,
+      "backend": "strace",
+      "audit_ms": 23.15,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 17,
+      "backend": "none",
+      "audit_ms": 18.08,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 18,
+      "backend": "preload",
+      "audit_ms": 18.49,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 18,
+      "backend": "ebpf",
+      "audit_ms": 87.0,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 18,
+      "backend": "none",
+      "audit_ms": 18.82,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 18,
+      "backend": "strace",
+      "audit_ms": 22.83,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 19,
+      "backend": "ebpf",
+      "audit_ms": 89.16,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    },
+    {
+      "rep": 19,
+      "backend": "strace",
+      "audit_ms": 22.41,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 19,
+      "backend": "preload",
+      "audit_ms": 17.89,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 19,
+      "backend": "none",
+      "audit_ms": 15.59,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 20,
+      "backend": "none",
+      "audit_ms": 15.61,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 20,
+      "backend": "preload",
+      "audit_ms": 16.49,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 1
+    },
+    {
+      "rep": 20,
+      "backend": "strace",
+      "audit_ms": 21.14,
+      "events_received": null,
+      "loss_status": null,
+      "findings_count": 3
+    },
+    {
+      "rep": 20,
+      "backend": "ebpf",
+      "audit_ms": 87.07,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "findings_count": 3
+    }
+  ]
+}

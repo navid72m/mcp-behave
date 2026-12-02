@@ -1,0 +1,141 @@
+{
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64"
+  },
+  "duration_s": 300,
+  "target_ops": 5093450,
+  "shutdown_stats": {
+    "shutdown": true,
+    "events_received": 4551184,
+    "ringbuf_drops": 542270,
+    "map_insert_fails": 0,
+    "inflight_drops": 0,
+    "invalid_records": 0
+  },
+  "reconciled_total": 5093454,
+  "collector_rc": 0,
+  "samples": [
+    {
+      "ts": 1796200212.22,
+      "collector_rss_kib": 3408,
+      "collector_fds": 36,
+      "jsonl_bytes": 12965
+    },
+    {
+      "ts": 1796200227.23,
+      "collector_rss_kib": 3408,
+      "collector_fds": 36,
+      "jsonl_bytes": 15665565
+    },
+    {
+      "ts": 1796200242.28,
+      "collector_rss_kib": 3108,
+      "collector_fds": 36,
+      "jsonl_bytes": 31403565
+    },
+    {
+      "ts": 1796200257.28,
+      "collector_rss_kib": 3108,
+      "collector_fds": 36,
+      "jsonl_bytes": 46995165
+    },
+    {
+      "ts": 1796200272.29,
+      "collector_rss_kib": 3108,
+      "collector_fds": 36,
+      "jsonl_bytes": 62952765
+    },
+    {
+      "ts": 1796200287.3,
+      "collector_rss_kib": 3108,
+      "collector_fds": 36,
+      "jsonl_bytes": 78727365
+    },
+    {
+      "ts": 1796200302.3,
+      "collector_rss_kib": 3108,
+      "collector_fds": 36,
+      "jsonl_bytes": 94013965
+    },
+    {
+      "ts": 1796200317.3,
+      "collector_rss_kib": 3108,
+      "collector_fds": 36,
+      "jsonl_bytes": 110081365
+    },
+    {
+      "ts": 1796200332.31,
+      "collector_rss_kib": 2952,
+      "collector_fds": 36,
+      "jsonl_bytes": 125526565
+    },
+    {
+      "ts": 1796200347.32,
+      "collector_rss_kib": 2952,
+      "collector_fds": 36,
+      "jsonl_bytes": 141325565
+    },
+    {
+      "ts": 1796200362.32,
+      "collector_rss_kib": 2952,
+      "collector_fds": 36,
+      "jsonl_bytes": 157014765
+    },
+    {
+      "ts": 1796200377.33,
+      "collector_rss_kib": 2924,
+      "collector_fds": 36,
+      "jsonl_bytes": 172703965
+    },
+    {
+      "ts": 1796200392.34,
+      "collector_rss_kib": 2924,
+      "collector_fds": 36,
+      "jsonl_bytes": 188380965
+    },
+    {
+      "ts": 1796200407.34,
+      "collector_rss_kib": 2924,
+      "collector_fds": 36,
+      "jsonl_bytes": 204009165
+    },
+    {
+      "ts": 1796200422.35,
+      "collector_rss_kib": 2124,
+      "collector_fds": 36,
+      "jsonl_bytes": 255868146
+    },
+    {
+      "ts": 1796200437.36,
+      "collector_rss_kib": 2124,
+      "collector_fds": 36,
+      "jsonl_bytes": 1029206155
+    },
+    {
+      "ts": 1796200452.36,
+      "collector_rss_kib": 2124,
+      "collector_fds": 36,
+      "jsonl_bytes": 1044822155
+    },
+    {
+      "ts": 1796200467.36,
+      "collector_rss_kib": 2124,
+      "collector_fds": 36,
+      "jsonl_bytes": 1060438155
+    },
+    {
+      "ts": 1796200482.37,
+      "collector_rss_kib": 2124,
+      "collector_fds": 36,
+      "jsonl_bytes": 1076090755
+    },
+    {
+      "ts": 1796200497.37,
+      "collector_rss_kib": 2124,
+      "collector_fds": 36,
+      "jsonl_bytes": 1091767755
+    }
+  ]
+}

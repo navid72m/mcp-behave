@@ -1,0 +1,33 @@
+{
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64",
+    "container": "Docker/OrbStack ubuntu:24.04 (virtualized aarch64)"
+  },
+  "profile": {
+    "workload_openat_count": 20000,
+    "raw_target_ms": 7.01,
+    "ebpf_devnull_target_ms": 16.65,
+    "ebpf_devnull_stats": {
+      "shutdown": true,
+      "events_received": 20004,
+      "ringbuf_drops": 0,
+      "map_insert_fails": 0,
+      "inflight_drops": 0,
+      "invalid_records": 0
+    },
+    "ebpf_jsonl_target_ms": 10.66,
+    "ebpf_jsonl_stats": {
+      "shutdown": true,
+      "events_received": 18422,
+      "ringbuf_drops": 1582,
+      "map_insert_fails": 0,
+      "inflight_drops": 0,
+      "invalid_records": 0
+    },
+    "python_jsonl_decode_ms": 68.94,
+    "python_events_to_profile_ms": 238.98,
+    "decoded_event_count": 18422
+  }
+}

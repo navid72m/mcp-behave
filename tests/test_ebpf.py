@@ -253,8 +253,10 @@ def test_ebpf_never_reports_high_fidelity_when_collector_inactive_or_failed():
 def test_ebpf_fails_fast_even_with_mock_env_var(monkeypatch):
     """Regression test: MCP_BEHAVE_MOCK_EBPF=1 must not allow untraced --tracer ebpf execution."""
     import pytest
+    from mcp_behave import ebpf as ebpf_mod
     from mcp_behave import probe
 
     monkeypatch.setenv("MCP_BEHAVE_MOCK_EBPF", "1")
+    monkeypatch.setattr(ebpf_mod, "is_ebpf_supported", lambda: (False, "unsupported-test"))
     with pytest.raises(RuntimeError, match="unavailable"):
         probe.detect_tracer("ebpf")
