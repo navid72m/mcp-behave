@@ -11,11 +11,15 @@ VMLINUX_H := $(BUILD_DIR)/vmlinux.h
 BPF_SRC := bpf/mcp_behave.bpf.c
 BPF_OBJ := $(BUILD_DIR)/mcp_behave.bpf.o
 COLLECTOR_BIN := $(BUILD_DIR)/mcp-behave-ebpf-collector
+BARRIER_BIN := $(BUILD_DIR)/mcp-behave-ebpf-barrier
 BTF_DUMPER := $(BUILD_DIR)/btf_dump_vmlinux
 
 .PHONY: all clean asan
 
-all: $(BPF_OBJ) $(COLLECTOR_BIN)
+all: $(BPF_OBJ) $(COLLECTOR_BIN) $(BARRIER_BIN)
+
+$(BARRIER_BIN): barrier.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $< -o $@
 
 asan: $(BPF_OBJ)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -fno-omit-frame-pointer collector.c -lbpf -lelf -lz -o $(BUILD_DIR)/mcp-behave-ebpf-collector-asan

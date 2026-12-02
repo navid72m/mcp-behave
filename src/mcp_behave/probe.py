@@ -1895,8 +1895,10 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
 
     ebpf_sync_dir: str | None = None
     ebpf_collector = None
-    ebpf_pid_file: str | None = None
-    ebpf_go_file: str | None = None
+    ebpf_pid_fifo: str | None = None
+    ebpf_go_fifo: str | None = None
+    ebpf_pid_rd_fd: int | None = None
+    ebpf_go_rd_fd: int | None = None
 
     try:
         if active_sandbox:
@@ -1914,16 +1916,30 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
             syscalls_available = False
             tracer_name = f"sandbox-{active_sandbox}"
         elif tracer_name == "ebpf":
-            from .ebpf import EbpfCollector
+            from .ebpf import EbpfCollector, find_ebpf_artifacts
             ebpf_sync_dir = tempfile.mkdtemp(prefix="mcpb_ebpf_sync_")
-            ebpf_pid_file = os.path.join(ebpf_sync_dir, "target.pid")
-            ebpf_go_file = os.path.join(ebpf_sync_dir, "go")
+            ebpf_pid_fifo = os.path.join(ebpf_sync_dir, "pid.fifo")
+            ebpf_go_fifo = os.path.join(ebpf_sync_dir, "go.fifo")
+            os.mkfifo(ebpf_pid_fifo, 0o600)
+            os.mkfifo(ebpf_go_fifo, 0o600)
+            # Pre-open read ends non-blocking so barrier open() never deadlocks
+            ebpf_pid_rd_fd = os.open(ebpf_pid_fifo, os.O_RDONLY | os.O_NONBLOCK)
+            ebpf_go_rd_fd = os.open(ebpf_go_fifo, os.O_RDONLY | os.O_NONBLOCK)
             ebpf_collector = EbpfCollector()
-            params = StdioServerParameters(
-                command=sys.executable,
-                args=["-m", "mcp_behave.ebpf.barrier", ebpf_pid_file, ebpf_go_file, "--", *server_cmd],
-                env=cleaned_env,
-            )
+            col_bin, _ = find_ebpf_artifacts()
+            barrier_bin = os.path.join(os.path.dirname(col_bin), "mcp-behave-ebpf-barrier") if col_bin else ""
+            if os.path.isfile(barrier_bin) and os.access(barrier_bin, os.X_OK):
+                params = StdioServerParameters(
+                    command=barrier_bin,
+                    args=[ebpf_pid_fifo, ebpf_go_fifo, "--", *server_cmd],
+                    env=cleaned_env,
+                )
+            else:
+                params = StdioServerParameters(
+                    command=sys.executable,
+                    args=["-m", "mcp_behave.ebpf.barrier", ebpf_pid_fifo, ebpf_go_fifo, "--", *server_cmd],
+                    env=cleaned_env,
+                )
         elif syscalls_available:
             params = StdioServerParameters(command=trace_cmd[0], args=trace_cmd[1:],
                                            env=cleaned_env)
@@ -1937,17 +1953,40 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
         t_stdio_enter = time.monotonic_ns()
         async with stdio_client(params) as (read, write):
             t_pid_wait0 = time.monotonic_ns()
-            if ebpf_collector is not None and ebpf_pid_file and ebpf_go_file:
-                pid_deadline = asyncio.get_event_loop().time() + 5.0
-                while not os.path.exists(ebpf_pid_file):
-                    if asyncio.get_event_loop().time() >= pid_deadline:
-                        raise RuntimeError("eBPF pre-exec barrier did not publish target PID within timeout")
-                    await asyncio.sleep(0.01)
-                with open(ebpf_pid_file, encoding="utf-8") as pf:
-                    target_pid = int(pf.read().strip())
+            if ebpf_collector is not None and ebpf_pid_rd_fd is not None and ebpf_go_fifo:
+                loop = asyncio.get_running_loop()
+                pid_future: asyncio.Future[bytes] = loop.create_future()
+
+                def _on_pid_readable():
+                    try:
+                        data = os.read(ebpf_pid_rd_fd, 64)
+                        if data and not pid_future.done():
+                            pid_future.set_result(data)
+                    except BlockingIOError:
+                        pass
+                    except Exception as exc:
+                        if not pid_future.done():
+                            pid_future.set_exception(exc)
+
+                loop.add_reader(ebpf_pid_rd_fd, _on_pid_readable)
+                try:
+                    pid_bytes = await asyncio.wait_for(pid_future, timeout=5.0)
+                finally:
+                    loop.remove_reader(ebpf_pid_rd_fd)
+                    os.close(ebpf_pid_rd_fd)
+                    ebpf_pid_rd_fd = None
+
+                target_pid = int(pid_bytes.decode("utf-8").strip())
                 t_col0 = time.monotonic_ns()
                 ebpf_collector.start(target_pid=target_pid)
-                open(ebpf_go_file, "w", encoding="utf-8").close()
+                go_wfd = os.open(ebpf_go_fifo, os.O_WRONLY)
+                try:
+                    os.write(go_wfd, b"1")
+                finally:
+                    os.close(go_wfd)
+                    if ebpf_go_rd_fd is not None:
+                        os.close(ebpf_go_rd_fd)
+                        ebpf_go_rd_fd = None
                 t_go = time.monotonic_ns()
             else:
                 t_col0 = t_go = t_pid_wait0
@@ -1996,6 +2035,12 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
                         manifest_file=target_manifest_file, trace_file=target_trace_file,
                         sandbox=active_sandbox, tool_history=tool_history)
     finally:
+        for fd_ref in (ebpf_pid_rd_fd, ebpf_go_rd_fd):
+            if fd_ref is not None:
+                try:
+                    os.close(fd_ref)
+                except OSError:
+                    pass
         if ebpf_collector is not None and ebpf_collector._running:
             try:
                 ebpf_collector.stop()
