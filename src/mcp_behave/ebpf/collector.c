@@ -9,6 +9,7 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -26,6 +27,8 @@
 static void drop_privileges_post_attach(void) {
     /* Prevent non-root ptrace / proc mem inspection */
     (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    /* Prevent privilege re-acquisition across any subsequent execve */
+    (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     /* Drop effective & permitted capabilities now that BPF fds are open and attached */
     struct __user_cap_header_struct hdr = {
         .version = _LINUX_CAPABILITY_VERSION_3,
@@ -184,8 +187,10 @@ int main(int argc, char **argv) {
             if (!dup) return 2;
             char *tok = strtok(dup, ",");
             while (tok && num_target_pids < MAX_INIT_PIDS) {
-                long p = strtol(tok, NULL, 10);
-                if (p <= 0) {
+                errno = 0;
+                char *endptr = NULL;
+                long p = strtol(tok, &endptr, 10);
+                if (errno != 0 || endptr == tok || *endptr != '\0' || p <= 0 || p > INT_MAX) {
                     fprintf(stderr, "Invalid --pid: %s\n", tok);
                     free(dup);
                     return 2;
@@ -204,6 +209,11 @@ int main(int argc, char **argv) {
 
     if (!bpf_obj_path || num_target_pids == 0) {
         usage(argv[0]);
+        return 2;
+    }
+    struct stat obj_st;
+    if (stat(bpf_obj_path, &obj_st) != 0 || !S_ISREG(obj_st.st_mode)) {
+        fprintf(stderr, "Invalid --bpf-obj (not a regular file): %s\n", bpf_obj_path);
         return 2;
     }
     unsigned int target_pid = target_pids[0];
