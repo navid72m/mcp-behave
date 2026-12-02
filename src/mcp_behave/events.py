@@ -316,7 +316,8 @@ def events_to_profile(events: Iterable[BehavioralEvent], is_interesting_file=Non
                 except (OSError, ValueError):
                     pass
                 cached = (norm, interesting, real_path)
-                file_cache[target] = cached
+                if len(file_cache) < 65536:
+                    file_cache[target] = cached
             else:
                 norm, interesting, real_path = cached
 
