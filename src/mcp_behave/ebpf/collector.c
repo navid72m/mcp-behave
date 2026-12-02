@@ -14,6 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -29,6 +31,7 @@ static inline unsigned long long mono_ns(void) {
 #define MAX_LINKS 16
 
 static volatile sig_atomic_t g_exiting = 0;
+static int g_sig_efd = -1;
 static FILE *g_out = NULL;
 static unsigned long long g_events_received = 0;
 static unsigned long long g_invalid_records = 0;
@@ -36,6 +39,11 @@ static unsigned long long g_invalid_records = 0;
 static void handle_sig(int sig) {
     (void)sig;
     g_exiting = 1;
+    if (g_sig_efd >= 0) {
+        uint64_t one = 1;
+        ssize_t r = write(g_sig_efd, &one, sizeof(one));
+        (void)r;
+    }
 }
 
 static int libbpf_print_cb(enum libbpf_print_level level, const char *format, va_list args) {
@@ -275,6 +283,22 @@ int main(int argc, char **argv) {
         fprintf(stderr, "ERROR: ring_buffer__new failed: %s\n", strerror(-err));
         goto cleanup;
     }
+    g_sig_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    int rb_epoll_fd = ring_buffer__epoll_fd(rb);
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (g_sig_efd < 0 || rb_epoll_fd < 0 || epfd < 0) {
+        fprintf(stderr, "ERROR: failed to initialize epoll/eventfd\n");
+        if (epfd >= 0) close(epfd);
+        if (g_sig_efd >= 0) { close(g_sig_efd); g_sig_efd = -1; }
+        ring_buffer__free(rb);
+        err = -errno;
+        goto cleanup;
+    }
+    struct epoll_event ev_rb = { .events = EPOLLIN, .data.fd = rb_epoll_fd };
+    struct epoll_event ev_sig = { .events = EPOLLIN, .data.fd = g_sig_efd };
+    epoll_ctl(epfd, EPOLL_CTL_ADD, rb_epoll_fd, &ev_rb);
+    epoll_ctl(epfd, EPOLL_CTL_ADD, g_sig_efd, &ev_sig);
+
     unsigned long long t_reg1 = mono_ns();
 
     /* Emit readiness only after load, attach, PID registration, and ringbuf setup succeed */
@@ -282,16 +306,31 @@ int main(int argc, char **argv) {
     fflush(stderr);
     unsigned long long t_poll0 = mono_ns();
 
+    struct epoll_event ep_events[2];
     while (!g_exiting) {
-        int n = ring_buffer__poll(rb, 50);
-        if (n > 0) {
-            fflush(g_out ? g_out : stdout);
-        } else if (n < 0 && n != -EINTR) {
-            fprintf(stderr, "ERROR: ring_buffer__poll returned %d\n", n);
+        int nfds = epoll_wait(epfd, ep_events, 2, -1);
+        if (nfds < 0) {
+            if (errno == EINTR) continue;
+            fprintf(stderr, "ERROR: epoll_wait failed: %s\n", strerror(errno));
             break;
+        }
+        bool got_rb = false;
+        for (int i = 0; i < nfds; i++) {
+            if (ep_events[i].data.fd == rb_epoll_fd) {
+                got_rb = true;
+            }
+        }
+        if (got_rb) {
+            int n = ring_buffer__consume(rb);
+            if (n > 0) {
+                fflush(g_out ? g_out : stdout);
+            }
         }
     }
     unsigned long long t_drain0 = mono_ns();
+    close(epfd);
+    close(g_sig_efd);
+    g_sig_efd = -1;
 
     /* Final drain on shutdown */
     ring_buffer__consume(rb);
