@@ -94,58 +94,68 @@ def test_collector_rejects_nonroot_caller_overrides(tmp_path):
 
 
 @pytest.mark.skipif(platform.system() != "Linux", reason="Linux eBPF collector binary test")
-def test_collector_trusted_artifact_integrity_root(tmp_path):
+def test_collector_trusted_artifact_integrity_root():
     """Root-mode collector must reject symlinked, writable, non-root-owned, and digest-mismatched BPF objects."""
+    import shutil
+
     if os.geteuid() != 0:
         pytest.skip("Root required to exercise --bpf-obj path beyond non-root override gate")
     col_bin, bpf_obj = find_ebpf_artifacts()
     if not col_bin or not bpf_obj:
         pytest.skip("Built eBPF artifacts not present")
 
-    sym = tmp_path / "sym.bpf.o"
-    sym.symlink_to(bpf_obj)
-    r_sym = subprocess.run([col_bin, "--bpf-obj", str(sym), "--pid", str(os.getpid())], capture_output=True, text=True)
-    assert r_sym.returncode != 0
-    assert "invalid or untrusted --bpf-obj" in r_sym.stderr.lower()
+    safe_base = _create_safe_fixture_dir()
+    if safe_base is None:
+        pytest.skip("No writable ancestor chain without group/world-writable directories")
 
-    real_dir = tmp_path / "real_dir"
-    real_dir.mkdir(mode=0o755)
-    sym_dir = tmp_path / "sym_dir"
-    sym_dir.symlink_to(real_dir)
-    in_sym_dir = real_dir / "obj.bpf.o"
-    in_sym_dir.write_bytes(Path(bpf_obj).read_bytes())
-    os.chmod(in_sym_dir, 0o644)
-    r_sdir = subprocess.run(
-        [col_bin, "--bpf-obj", str(sym_dir / "obj.bpf.o"), "--pid", str(os.getpid())],
-        capture_output=True,
-        text=True,
-    )
-    assert r_sdir.returncode != 0
-    assert "invalid or untrusted --bpf-obj" in r_sdir.stderr.lower()
+    try:
+        sym = safe_base / "sym.bpf.o"
+        sym.symlink_to(bpf_obj)
+        r_sym = subprocess.run([col_bin, "--bpf-obj", str(sym), "--pid", str(os.getpid())], capture_output=True, text=True)
+        assert r_sym.returncode != 0
+        assert "invalid or untrusted --bpf-obj" in r_sym.stderr.lower()
 
-    ww = tmp_path / "ww.bpf.o"
-    ww.write_bytes(Path(bpf_obj).read_bytes())
-    os.chmod(ww, 0o666)
-    r_ww = subprocess.run([col_bin, "--bpf-obj", str(ww), "--pid", str(os.getpid())], capture_output=True, text=True)
-    assert r_ww.returncode == 1
-    assert "invalid or untrusted --bpf-obj" in r_ww.stderr.lower()
+        real_dir = safe_base / "real_dir"
+        real_dir.mkdir(mode=0o755)
+        os.chmod(real_dir, 0o755)
+        sym_dir = safe_base / "sym_dir"
+        sym_dir.symlink_to(real_dir)
+        in_sym_dir = real_dir / "obj.bpf.o"
+        in_sym_dir.write_bytes(Path(bpf_obj).read_bytes())
+        os.chmod(in_sym_dir, 0o644)
+        r_sdir = subprocess.run(
+            [col_bin, "--bpf-obj", str(sym_dir / "obj.bpf.o"), "--pid", str(os.getpid())],
+            capture_output=True,
+            text=True,
+        )
+        assert r_sdir.returncode != 0
+        assert "invalid or untrusted --bpf-obj" in r_sdir.stderr.lower()
 
-    nonroot_obj = tmp_path / "nonroot.bpf.o"
-    nonroot_obj.write_bytes(Path(bpf_obj).read_bytes())
-    os.chmod(nonroot_obj, 0o644)
-    os.chown(nonroot_obj, 65534, 65534)
-    r_own = subprocess.run([col_bin, "--bpf-obj", str(nonroot_obj), "--pid", str(os.getpid())], capture_output=True, text=True)
-    assert r_own.returncode == 1
-    assert "invalid or untrusted --bpf-obj" in r_own.stderr.lower()
+        ww = safe_base / "ww.bpf.o"
+        ww.write_bytes(Path(bpf_obj).read_bytes())
+        os.chmod(ww, 0o666)
+        r_ww = subprocess.run([col_bin, "--bpf-obj", str(ww), "--pid", str(os.getpid())], capture_output=True, text=True)
+        assert r_ww.returncode == 1
+        assert "invalid or untrusted --bpf-obj" in r_ww.stderr.lower()
 
-    bad_sha = tmp_path / "bad_sha.bpf.o"
-    raw = bytearray(Path(bpf_obj).read_bytes())
-    raw[-1] ^= 0xFF
-    bad_sha.write_bytes(bytes(raw))
-    os.chmod(bad_sha, 0o644)
-    r_sha = subprocess.run([col_bin, "--bpf-obj", str(bad_sha), "--pid", str(os.getpid())], capture_output=True, text=True)
-    assert r_sha.returncode == 1
-    assert "sha-256 integrity verification failed" in r_sha.stderr.lower()
+        nonroot_obj = safe_base / "nonroot.bpf.o"
+        nonroot_obj.write_bytes(Path(bpf_obj).read_bytes())
+        os.chmod(nonroot_obj, 0o644)
+        os.chown(nonroot_obj, 65534, 65534)
+        r_own = subprocess.run([col_bin, "--bpf-obj", str(nonroot_obj), "--pid", str(os.getpid())], capture_output=True, text=True)
+        assert r_own.returncode == 1
+        assert "invalid or untrusted --bpf-obj" in r_own.stderr.lower()
+
+        bad_sha = safe_base / "bad_sha.bpf.o"
+        raw = bytearray(Path(bpf_obj).read_bytes())
+        raw[-1] ^= 0xFF
+        bad_sha.write_bytes(bytes(raw))
+        os.chmod(bad_sha, 0o644)
+        r_sha = subprocess.run([col_bin, "--bpf-obj", str(bad_sha), "--pid", str(os.getpid())], capture_output=True, text=True)
+        assert r_sha.returncode == 1
+        assert "sha-256 integrity verification failed" in r_sha.stderr.lower()
+    finally:
+        shutil.rmtree(safe_base, ignore_errors=True)
 
 
 def _is_safe_ancestor_chain(path: Path) -> bool:
@@ -274,12 +284,12 @@ int main(int argc, char **argv) {
         assert r_sym.returncode == 1
         assert f"errno={py_errno.ELOOP}" in r_sym.stderr
 
-        # 3. Symlinked parent directory rejected with ELOOP
+        # 3. Symlinked parent directory rejected with ENOTDIR or ELOOP (O_DIRECTORY | O_NOFOLLOW)
         sym_dir = safe_base / "sym_dir"
         sym_dir.symlink_to(safe_dir)
         r_sdir = subprocess.run([str(harness_bin), "open_no_root", str(sym_dir / "artifact.bpf.o")], capture_output=True, text=True)
         assert r_sdir.returncode == 1
-        assert f"errno={py_errno.ELOOP}" in r_sdir.stderr
+        assert f"errno={py_errno.ENOTDIR}" in r_sdir.stderr or f"errno={py_errno.ELOOP}" in r_sdir.stderr
 
         # 4. Group-writable (0660) and world-writable (0666) artifacts rejected with EACCES
         for mode in (0o660, 0o666):
@@ -315,6 +325,14 @@ int main(int argc, char **argv) {
         # 6. Unsafe non-root ownership rejected with EACCES when require_root_owner=true
         if os.geteuid() != 0:
             r_own = subprocess.run([str(harness_bin), "open_root", str(target)], capture_output=True, text=True)
+            assert r_own.returncode == 1
+            assert f"errno={py_errno.EACCES}" in r_own.stderr
+        else:
+            nonroot_art = safe_dir / "nonroot_owned.bpf.o"
+            nonroot_art.write_bytes(payload)
+            os.chmod(nonroot_art, 0o644)
+            os.chown(nonroot_art, 65534, 65534)
+            r_own = subprocess.run([str(harness_bin), "open_root", str(nonroot_art)], capture_output=True, text=True)
             assert r_own.returncode == 1
             assert f"errno={py_errno.EACCES}" in r_own.stderr
 
