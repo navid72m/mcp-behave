@@ -103,8 +103,16 @@ def test_real_kernel_unauthorized_sibling_and_wrong_replay_nonce(tmp_path):
         pid_rd = os.open(pid_fifo, os.O_RDONLY | os.O_NONBLOCK)
 
         def read_pid_frame():
-            assert select.select([pid_rd], [], [], 5)[0]
-            return os.read(pid_rd, 64).strip()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if select.select([pid_rd], [], [], .05)[0]:
+                    frame = os.read(pid_rd, 64)
+                    if frame:
+                        return frame.strip()
+                    # A writer can close after announcing the PID. The barrier
+                    # opens a new writer when it actually consumes the ACK.
+                    time.sleep(.005)
+            pytest.fail("native barrier did not send its PID frame or release receipt")
 
         marker = tmp_path / "barrier_ok.txt"
         barrier = subprocess.Popen(
@@ -290,13 +298,18 @@ def test_real_kernel_fixture_ops_and_delayed_worker(tmp_path):
 @pytest.mark.parametrize("mode", ["concurrent_exit", "nonleader_exec", "multithreaded_fork"])
 def test_real_kernel_native_lifetimes(tmp_path, mode):
     _require_real_ebpf()
-    from ebpf_m7_identity_validation import C_LIFECYCLE_PROG, run_ebpf_case
+    from tests.ebpf_m7_identity_validation import C_LIFECYCLE_PROG, run_ebpf_case
 
     source = tmp_path / "lifetime.c"
     source.write_text(C_LIFECYCLE_PROG)
     program = tmp_path / "lifetime"
     subprocess.run(["cc", "-pthread", str(source), "-o", str(program)], check=True)
-    evidence = run_ebpf_case(program, mode, tmp_path)
+    map_probe = None
+    if mode == "concurrent_exit" and os.geteuid() == 0:
+        probe_source = Path(__file__).parent / "fixtures/ebpf_membership_probe.c"
+        map_probe = tmp_path / "membership"
+        subprocess.run(["cc", str(probe_source), "-lbpf", "-o", str(map_probe)], check=True)
+    evidence = run_ebpf_case(program, mode, tmp_path, map_probe=map_probe)
     assert evidence["rc"] == 0
     assert evidence["health"]["verdict"] == "known_zero"
     observed = {(row["event"], row["path"]) for row in evidence["events"]}
@@ -309,6 +322,8 @@ def test_real_kernel_native_lifetimes(tmp_path, mode):
         # Native behavioral records use kernel TGIDs, including in a PID namespace.
         assert len(exec_pids) == 1
         assert [row["pid"] for row in exits] == exec_pids
+        if map_probe is not None:
+            assert evidence["membership_retired"] is True
     elif mode == "nonleader_exec":
         assert ("file_write", str(tmp_path / "after_nonleader_exec.txt")) in observed
         assert ("process_exec", "/bin/sh") in observed

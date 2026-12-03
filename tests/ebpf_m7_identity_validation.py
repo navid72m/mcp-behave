@@ -93,11 +93,14 @@ int main(int argc, char **argv) {
     } else if (strcmp(mode, "concurrent_exit") == 0) {
         pthread_t threads[8];
         static char paths[8][512];
-        if (pthread_barrier_init(&exit_barrier, NULL, 8) != 0) return 3;
+        if (pthread_barrier_init(&exit_barrier, NULL, 9) != 0) return 3;
         for (int i = 0; i < 8; i++) {
             snprintf(paths[i], sizeof(paths[i]), "%s/worker_%d", dir, i);
             if (pthread_create(&threads[i], NULL, worker_concurrent_exit, paths[i]) != 0) return 4;
         }
+        char release;
+        if (read(STDIN_FILENO, &release, 1) != 1) return 5;
+        pthread_barrier_wait(&exit_barrier);
         pthread_exit(NULL);
     } else if (strcmp(mode, "nonleader_exec") == 0) {
         snprintf(p1, sizeof(p1), "printf x > %s/after_nonleader_exec.txt", dir);
@@ -117,7 +120,7 @@ int main(int argc, char **argv) {
 """
 
 
-def run_ebpf_case(bin_path: Path, mode: str, tmpdir: Path) -> dict:
+def run_ebpf_case(bin_path: Path, mode: str, tmpdir: Path, *, map_probe: Path | None = None) -> dict:
     import asyncio
     from mcp_behave.ebpf import EbpfWrapMonitor
 
@@ -133,19 +136,61 @@ def run_ebpf_case(bin_path: Path, mode: str, tmpdir: Path) -> dict:
             on_event_fn=_on_ev,
         )
         cmd = mon.prepare_barrier_command([str(bin_path), mode, str(tmpdir)])
-        target = await asyncio.create_subprocess_exec(*cmd)
+        target = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE)
+        retired = False
         try:
             await mon.start_and_release(timeout=5.0, barrier_proc=target)
+            if map_probe is not None:
+                async def wait_exec_pid():
+                    while True:
+                        for event in events:
+                            if event["event"] == "process_exec" and event["path"] == str(bin_path):
+                                return event["pid"]
+                        await asyncio.sleep(.005)
+
+                kernel_pid = await asyncio.wait_for(wait_exec_pid(), timeout=3.0)
+                assert mon._proc is not None
+                map_id = _find_membership_map(map_probe, mon._proc.pid, kernel_pid)
+            assert target.stdin is not None
+            if mode == "concurrent_exit":
+                target.stdin.write(b"1")
+                await asyncio.wait_for(target.stdin.drain(), timeout=2.0)
+            target.stdin.close()
             rc = await asyncio.wait_for(target.wait(), timeout=10.0)
+            if map_probe is not None:
+                result = subprocess.run(
+                    [str(map_probe), str(map_id), str(kernel_pid)], check=False, timeout=3
+                )
+                assert result.returncode == 1, "retired TGID still has a kernel membership entry"
+                retired = True
             health = await mon.stop()
         finally:
             if target.returncode is None:
                 target.kill()
-                await target.wait()
-            mon._cleanup_sync_files()
-        return {"rc": rc, "events": events, "health": health, "target_pid": target.pid}
+                await asyncio.wait_for(target.wait(), timeout=3)
+            await mon.stop()
+        return {"rc": rc, "events": events, "health": health, "membership_retired": retired}
 
     return asyncio.run(_run())
+
+
+def _find_membership_map(probe: Path, collector_pid: int, kernel_pid: int) -> int:
+    for descriptor in Path(f"/proc/{collector_pid}/fdinfo").iterdir():
+        try:
+            fields = descriptor.read_text().splitlines()
+        except FileNotFoundError:
+            continue
+        for line in fields:
+            if not line.startswith("map_id:"):
+                continue
+            map_id = int(line.split()[1])
+            result = subprocess.run(
+                [str(probe), str(map_id), str(kernel_pid)], check=False, timeout=3
+            )
+            if result.returncode == 0:
+                return map_id
+            assert result.returncode == 2, "could not confirm the registered target membership"
+    raise AssertionError("collector did not own a populated target_pids map")
 
 
 def benchmark_attribution_capacities() -> list[dict]:
