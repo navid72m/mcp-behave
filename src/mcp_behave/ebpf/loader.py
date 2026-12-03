@@ -55,15 +55,36 @@ def is_ebpf_supported() -> tuple[bool, str]:
 
     # Check privilege
     if hasattr(os, "geteuid") and os.geteuid() != 0:
-        # Check if CAP_BPF / CAP_SYS_ADMIN is available or if unprivileged BPF is enabled
-        unpriv = "/proc/sys/kernel/unprivileged_bpf_disabled"
-        if os.path.exists(unpriv):
-            try:
-                with open(unpriv) as f:
-                    if f.read().strip() in ("1", "2"):
-                        return False, "eBPF tracing requires root or CAP_BPF / CAP_PERFMON capability"
-            except Exception:
-                pass
+        has_priv = False
+        # 1. Check current process effective capabilities (CAP_SYS_ADMIN=21, CAP_PERFMON=38, CAP_BPF=39)
+        try:
+            with open("/proc/self/status", encoding="utf-8") as sf:
+                for line in sf:
+                    if line.startswith("CapEff:"):
+                        cap_eff = int(line.split()[1], 16)
+                        if (cap_eff & (1 << 21)) or ((cap_eff & (1 << 39)) and (cap_eff & (1 << 38))):
+                            has_priv = True
+                        break
+        except OSError:
+            pass
+        # 2. Check if installed collector binary carries file capabilities (e.g. CAP_BPF+CAP_PERFMON)
+        if not has_priv:
+            col_bin, _ = find_ebpf_artifacts()
+            if col_bin and hasattr(os, "getxattr"):
+                try:
+                    if os.getxattr(col_bin, "security.capability"):
+                        has_priv = True
+                except OSError:
+                    pass
+        if not has_priv:
+            unpriv = "/proc/sys/kernel/unprivileged_bpf_disabled"
+            if os.path.exists(unpriv):
+                try:
+                    with open(unpriv) as f:
+                        if f.read().strip() in ("1", "2"):
+                            return False, "eBPF tracing requires root or CAP_BPF / CAP_PERFMON capability"
+                except Exception:
+                    pass
 
     # Check BTF support
     btf_path = "/sys/kernel/btf/vmlinux"

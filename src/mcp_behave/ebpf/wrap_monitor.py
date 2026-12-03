@@ -469,7 +469,8 @@ class EbpfWrapMonitor:
             cur_id = _read_proc_identity(self._target_pid)
             identity_ok = (
                 cur_id is not None
-                and (self._target_identity is None or cur_id == self._target_identity)
+                and self._target_identity is not None
+                and cur_id == self._target_identity
             )
             if identity_ok:
                 self.state = STATE_RECOVERING

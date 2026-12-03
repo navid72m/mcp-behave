@@ -9,6 +9,7 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -211,17 +212,89 @@ int main(int argc, char **argv) {
         usage(argv[0]);
         return 2;
     }
-    struct stat obj_st;
-    if (stat(bpf_obj_path, &obj_st) != 0 || !S_ISREG(obj_st.st_mode)) {
-        fprintf(stderr, "Invalid --bpf-obj (not a regular file): %s\n", bpf_obj_path);
+
+    uid_t caller_uid = getuid();
+    uid_t caller_euid = geteuid();
+    int obj_fd = open(bpf_obj_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (obj_fd < 0) {
+        fprintf(stderr, "Invalid --bpf-obj (%s): %s\n", bpf_obj_path, strerror(errno));
         return 2;
     }
+    struct stat obj_st;
+    if (fstat(obj_fd, &obj_st) != 0 || !S_ISREG(obj_st.st_mode)) {
+        fprintf(stderr, "Invalid --bpf-obj (not a regular file): %s\n", bpf_obj_path);
+        close(obj_fd);
+        return 2;
+    }
+    if ((obj_st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        fprintf(stderr, "Untrusted --bpf-obj (group/world writable): %s\n", bpf_obj_path);
+        close(obj_fd);
+        return 1;
+    }
+    /* When invoked by a non-root user or via setuid, require root-owned BPF object */
+    if ((caller_uid != 0 || caller_euid != caller_uid) && obj_st.st_uid != 0) {
+        fprintf(stderr, "Untrusted --bpf-obj (must be owned by uid 0): %s\n", bpf_obj_path);
+        close(obj_fd);
+        return 1;
+    }
+    if (obj_st.st_size <= 0 || obj_st.st_size > 16 * 1024 * 1024) {
+        fprintf(stderr, "Invalid --bpf-obj size: %s\n", bpf_obj_path);
+        close(obj_fd);
+        return 2;
+    }
+    size_t obj_size = (size_t)obj_st.st_size;
+    void *obj_buf = malloc(obj_size);
+    if (!obj_buf) {
+        close(obj_fd);
+        return 1;
+    }
+    size_t off = 0;
+    while (off < obj_size) {
+        ssize_t n = read(obj_fd, (char *)obj_buf + off, obj_size - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            fprintf(stderr, "Failed to read --bpf-obj: %s\n", strerror(errno));
+            free(obj_buf);
+            close(obj_fd);
+            return 1;
+        }
+        if (n == 0) break;
+        off += (size_t)n;
+    }
+    close(obj_fd);
+    if (off != obj_size) {
+        fprintf(stderr, "Short read on --bpf-obj: %s\n", bpf_obj_path);
+        free(obj_buf);
+        return 1;
+    }
+
+    /* Authorize target PIDs: non-root callers may only monitor their own UID's processes */
+    if (caller_uid != 0) {
+        for (int k = 0; k < num_target_pids; k++) {
+            if (target_pids[k] <= 1) {
+                fprintf(stderr, "Unauthorized target_pid %u\n", target_pids[k]);
+                free(obj_buf);
+                return 1;
+            }
+            char proc_path[64];
+            snprintf(proc_path, sizeof(proc_path), "/proc/%u", target_pids[k]);
+            struct stat pst;
+            if (stat(proc_path, &pst) != 0 || !S_ISDIR(pst.st_mode) || pst.st_uid != caller_uid) {
+                fprintf(stderr, "Unauthorized target_pid %u (UID mismatch or missing)\n", target_pids[k]);
+                free(obj_buf);
+                return 1;
+            }
+        }
+    }
+
     unsigned int target_pid = target_pids[0];
 
     if (out_path && strcmp(out_path, "-") != 0) {
-        g_out = fopen(out_path, "a");
-        if (!g_out) {
+        int out_fd = open(out_path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (out_fd < 0 || !(g_out = fdopen(out_fd, "a"))) {
+            if (out_fd >= 0) close(out_fd);
             fprintf(stderr, "Failed to open output file %s: %s\n", out_path, strerror(errno));
+            free(obj_buf);
             return 1;
         }
     } else {
@@ -237,7 +310,9 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
 
     unsigned long long t_main0 = mono_ns();
-    struct bpf_object *obj = bpf_object__open_file(bpf_obj_path, NULL);
+    struct bpf_object *obj = bpf_object__open_mem(obj_buf, obj_size, NULL);
+    free(obj_buf);
+    obj_buf = NULL;
     unsigned long long t_open1 = mono_ns();
     if (!obj) {
         fprintf(stderr, "ERROR: bpf_object__open_file(%s) failed: %s\n", bpf_obj_path, strerror(errno));

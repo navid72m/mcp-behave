@@ -1,49 +1,51 @@
 # ADR-F: Secure Privileged-Launcher Architecture and Same-UID Threat Model
 
-- **Status:** Accepted for Experimental Milestone 7 (`dev/ebpf-experimental`)
-- **Date:** 2026-12-02
+- **Status:** Accepted for Experimental Release Qualification (`dev/ebpf-experimental`)
+- **Date:** 2026-12-03
 - **Related ADRs:** ADR-A, ADR-D, ADR-E
 
 ## 1. Context
 
 Loading and attaching eBPF tracepoint programs (`mcp_behave.bpf.o`) on Linux requires kernel privileges (`CAP_BPF` + `CAP_PERFMON` on Linux >= 5.8, or `CAP_SYS_ADMIN` on older kernels, plus read access to `/sys/kernel/tracing/events/...`). At the same time, `mcp-behave wrap --tracer ebpf` supervises untrusted MCP server processes.
 
-We must define:
-1. The least-privilege execution model for `mcp-behave-ebpf-collector`.
-2. Post-attachment privilege dropping and hardening inside `collector.c`.
-3. The explicit **same-UID threat model** and authorization gate when running on unprivileged hosts.
+This ADR defines the privilege boundary, implemented authorization controls, deployment assumptions, and unresolved limitations.
 
-## 2. Privilege Mechanism Evaluation
+## 2. Privilege Boundary & Component Responsibilities
+
+| Responsibility | Component | Mechanism |
+| :--- | :--- | :--- |
+| **Authenticate requesting user** | OS kernel (`getuid()`) | Kernel-enforced process UID of caller invoking `mcp-behave-ebpf-collector`. |
+| **Authorize monitoring target** | `collector.c` | When `getuid() != 0`, rejects `pid <= 1` and verifies `/proc/<pid>` is a directory owned by `getuid()` (`pst.st_uid == caller_uid`). |
+| **Establish target identity** | `wrap_monitor.py` + `barrier.c` | Pre-exec `mcp-behave-ebpf-barrier` publishes PID over `0600` FIFO; `wrap_monitor.py` records `(starttime_ticks, uid)` from `/proc/<pid>/stat` & `status` before release. |
+| **Select & validate BPF object** | `collector.c` | Opens `--bpf-obj` with `O_RDONLY \| O_NOFOLLOW \| O_CLOEXEC`, verifies `fstat` `S_ISREG`, rejects group/world-writable (`S_IWGRP \| S_IWOTH`), requires `st_uid == 0` when non-root/setuid, reads bounded bytes (<=16 MiB) into memory, and loads via `bpf_object__open_mem()` (no path-reopen TOCTOU). |
+| **Attach BPF & manage FDs** | `collector.c` | Loads & attaches tracepoints; `libbpf` FDs, `epoll_create1(EPOLL_CLOEXEC)`, `eventfd(EFD_CLOEXEC)`, and `--out` (`O_NOFOLLOW \| O_CLOEXEC`) are close-on-exec and never inherited by target. |
+| **Drop privileges** | `collector.c` | Immediately after ringbuf setup and before `{"ready":true}`, calls `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS=1`, and `capset` with zeroed effective/permitted/inheritable masks. |
+| **Authorize recovery** | `wrap_monitor.py` | Requires `self._target_identity is not None and cur_id == self._target_identity` before spawning recovery collector; filters `/proc` descendants by `starttime >= root_starttime` and matching `uid`. |
+
+## 3. Privilege Mechanism Evaluation
 
 | Mechanism | Security / Least Privilege | Operational Fit | Decision |
 | :--- | :--- | :--- | :--- |
-| **`CAP_BPF + CAP_PERFMON` file capabilities on `collector`** (with `tracefs` group ACL) | **High:** No full `root` UID; only BPF + perfmon caps granted, and immediately dropped after `bpf_object__load` + tracepoint attach + ringbuf creation. | Clean per-session spawn; no persistent background daemon. Requires one-time admin capability assignment on packaged binary. | **Preferred target deployment model** (deferred host installation; not installed automatically). |
-| **Dedicated `setuid` root wrapper** | **Medium-Low:** Broad `euid=0` attack surface (`LD_*`, `PATH`, `GCONV_PATH`, env scrubbing required) unless written as a tiny static C helper with strict path allowlist. | Works where file caps + tracefs ACLs are awkward, but higher audit burden. | **Fallback only** with strict env/arg scrubbing; not primary. |
-| **Dedicated `systemd` socket/unit service** | **High** (isolated UID, `CapabilityBoundingSet`, `NoNewPrivileges`). | Persistent host daemon; out of scope for ephemeral CLI `wrap` and violates no-shared-daemon constraint. | **Deferred / Rejected** for Milestone 7. |
-| **Rootless / unprivileged user namespace** | **High** | **Blocked** on standard Linux kernels (`kernel.unprivileged_bpf_disabled=2`); `CAP_BPF` in a child user_ns cannot load tracepoints in init_net/global tracefs. | **Not viable** on standard Linux. |
-| **Privileged container / `sudo` for validation** | **Low** (broad `CAP_SYS_ADMIN` / root). | Acceptable **only** in isolated dev/CI containers (`mcp-behave-ebpf-dev`). | **Test/CI only**. |
+| **Admin-managed `CAP_BPF + CAP_PERFMON` on `collector`** (with `tracefs` group ACL) | **High:** Python proxy and MCP server stay unprivileged; collector drops caps post-attach. | Per-session spawn; no background daemon. Requires explicit admin `setcap` + root-owned `mcp_behave.bpf.o`. | **Target experimental deployment model** (admin-configured; never auto-installed). |
+| **Dedicated `setuid` root wrapper** | **Medium-Low:** Broad `euid=0` attack surface unless strictly scrubbed. | Fallback only; not primary. | **Fallback / Not primary**. |
+| **Dedicated `systemd` service** | **High** | Persistent daemon; violates no-shared-daemon constraint. | **Rejected**. |
+| **Rootless user namespace** | **High** | Blocked by `kernel.unprivileged_bpf_disabled=2`. | **Not viable**. |
 
-## 3. Collector Post-Attach Hardening (`collector.c`)
+## 4. Implemented Controls vs. Assumptions vs. Unresolved Limitations
 
-Immediately after `bpf_object__load`, tracepoint `bpf_link` attachment, target PID registration, and `ring_buffer__new` (and before emitting `{"ready":true}`), `drop_privileges_post_attach()` executes:
+### Implemented Controls
+- `O_NOFOLLOW` + `fstat` + `S_ISREG` + `!(S_IWGRP | S_IWOTH)` + `st_uid == 0` (non-root/setuid) + `bpf_object__open_mem` in `collector.c`.
+- Non-root `--pid` ownership check (`pst.st_uid == getuid()`, `pid > 1`) in `collector.c`.
+- `O_NOFOLLOW | O_CLOEXEC` on `--out` output file.
+- `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS=1`, and `capset` zeroing in `drop_privileges_post_attach()`.
+- Strict `strtol` (`endptr`, `errno`, `INT_MAX`) validation on `--pid`.
+- Strict `self._target_identity is not None and cur_id == self._target_identity` recovery check in `wrap_monitor.py`.
+- `is_ebpf_supported()` recognizes `CapEff` (`CAP_BPF + CAP_PERFMON` / `CAP_SYS_ADMIN`) and `security.capability` xattr on `collector` without requiring root Python proxy.
 
-1. `prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)` — blocks non-`CAP_SYS_PTRACE` inspection of `/proc/<collector_pid>/mem` and `ptrace`.
-2. `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)` — prevents any future `execve` from re-acquiring capabilities or setuid privileges.
-3. `syscall(SYS_capset, ...)` with zeroed effective/permitted/inheritable capability masks — permanently drops all Linux capabilities once BPF file descriptors are open.
+### Deployment Assumptions
+- Administrator installs `mcp_behave.bpf.o` owned by `root:root` with mode `0644` (never group/world-writable).
+- Administrator grants `cap_bpf,cap_perfmon+ep` to `mcp-behave-ebpf-collector` and configures `/sys/kernel/tracing` read permissions (or runs inside an authorized privileged test/CI container).
 
-Additionally, `collector.c` enforces:
-- Strict integer parsing (`strtol` with `endptr` + `errno` + `INT_MAX` bounds) on `--pid` arguments.
-- `stat()` + `S_ISREG()` validation on `--bpf-obj` before opening with `libbpf`.
-
-## 4. Same-UID Threat Model & Authorization Gate
-
-### Same-UID Limitation
-If the untrusted MCP server runs under the **same OS UID** as `mcp-behave` / `collector`:
-- `PR_SET_DUMPABLE=0` blocks unprivileged same-UID `ptrace`, **but does NOT stop** same-UID `SIGKILL`/`SIGTERM`/`SIGSTOP`, tampering with same-UID files/sockets, or environment/binary manipulation prior to `wrap` launch.
-- **Architectural boundary:** Strong behavioral isolation against a malicious MCP server requires **UID separation** (e.g., running the MCP server as an unprivileged dedicated UID or inside a user/PID namespace while `collector` runs with `CAP_BPF + CAP_PERFMON` and drops privileges post-attach).
-
-### Fail-Closed Authorization Gate
-When `mcp-behave wrap --tracer ebpf` is invoked on an unprivileged host (where `CAP_BPF`/`CAP_PERFMON` or `CAP_SYS_ADMIN` are absent, or `/sys/kernel/tracing` is inaccessible):
-- Startup **MUST fail closed** (`startup_failed`), refusing to launch the MCP server without kernel tracing.
-- It **MUST NOT** silently fall back to `LD_PRELOAD` or untraced execution.
-- No persistent host privileged services, `setcap` binaries, or `sudoers` entries are installed by this milestone.
+### Unresolved Limitations
+- **Same-UID threat model:** If the untrusted MCP server runs under the **same OS UID** as `mcp-behave`, `PR_SET_DUMPABLE=0` blocks unprivileged `ptrace` of the collector, **but does NOT prevent** same-UID `SIGKILL`/`SIGTERM` or pre-launch tampering. Strong isolation requires running the MCP server under a separate unprivileged UID or container/namespace.
+- **No automated privilege installer:** `mcp-behave` does not install `setcap` binaries or `sudoers` rules automatically; unprivileged hosts without BPF capabilities fail closed (`startup_failed`).
