@@ -97,7 +97,9 @@ int main(int argc, char **argv) {
         close(pfd);
         return 1;
     }
-    close(pfd);
+
+    /* Keep the same writer through receipt delivery. In particular, do not
+     * expose an EOF between the PID frame and the later release frame. */
 
     /* 2. Wait for enrollment path on go_fifo */
     char enroll_path[64];
@@ -128,10 +130,9 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    pfd = open(pid_fifo, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
     len = snprintf(pid_buf, sizeof(pid_buf), "released %ld\n", (long)getpid());
-    if (pfd < 0 || len <= 0 || write(pfd, pid_buf, (size_t)len) != len) {
-        if (pfd >= 0) close(pfd);
+    if (len <= 0 || write(pfd, pid_buf, (size_t)len) != len) {
+        close(pfd);
         return 1;
     }
     close(pfd);

@@ -47,10 +47,19 @@ sudo -u mcptest test -x "$libexec/mcp-behave-ebpf-collector"
 sudo -u mcptest test -r "$bpf/mcp_behave.bpf.o"
 sudo -u mcptest test -r /sys/kernel/btf/vmlinux
 findmnt --target /sys/kernel/tracing
+sudo -u mcptest sh -c '
+  for event in sched/sched_process_exit sched/sched_process_exec \
+      syscalls/sys_enter_openat syscalls/sys_exit_openat \
+      syscalls/sys_enter_connect syscalls/sys_exit_connect; do
+    test -r "/sys/kernel/tracing/events/$event/id" || exit 1
+  done
+'
 sudo -u mcptest /path/to/qualification-venv/bin/python -c 'from mcp_behave.ebpf import find_ebpf_artifacts, is_ebpf_supported; print(find_ebpf_artifacts()); print(is_ebpf_supported())'
 ```
 
 All ancestors must be root-owned directories with no group or world write permission, and the executable and object paths must contain no symlinks. Compare the three installed hashes against the approved build manifest. Check that the barrier has no file capabilities and that only the qualification group can execute the collector as non-root. A capability xattr is a preflight observation. The runtime qualification gate requires successful attachment, readiness, enrollment, verified fixture observations and reconciled termination under the unprivileged account.
+
+A tracepoint ID read failure blocks the protected runtime gate. Keep this check separate from file capabilities and BTF availability. The execution account needs tracefs access in its approved qualification environment.
 
 ## Startup and terminal evidence
 
