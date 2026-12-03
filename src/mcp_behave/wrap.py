@@ -351,6 +351,13 @@ async def run_proxy(
     stdout_writer_override: Optional[asyncio.StreamWriter] = None,
 ) -> int:
     """Run the transparent proxy event loop."""
+    if (tracer or "auto").lower() == "ebpf" and enforce:
+        print(
+            "error: --enforce is not supported with experimental --tracer ebpf in this release "
+            "(monitoring-only). Remove --enforce or use --tracer auto.",
+            file=sys.stderr,
+        )
+        return 2
     if not enable_trace and enforce and fail_mode == "fail-closed":
         print(
             "error: --enforce with --fail-mode fail-closed requires native OS tracing and cannot be combined with --no-trace. "

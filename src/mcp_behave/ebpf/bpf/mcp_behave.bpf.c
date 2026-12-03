@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: (LGPL-2.1 OR BSD-2-Clause)
 /* Copyright (c) 2026 mcp-behave contributors
  *
- * mcp_behave.bpf.c - Linux eBPF kernel program for auditing MCP servers.
+ * mcp_behave.bpf.c - Linux eBPF kernel program for auditing MCP servers (Design A).
  *
- * Captures process lifecycle, network connections (IPv4/IPv6/UNIX), and
- * filesystem openat (entry + exit return code) at the Linux kernel boundary
- * using CO-RE tracepoints and a bounded ring buffer.
+ * Implements:
+ * - One-shot cryptographic barrier enrollment with kernel UID + PID-ns + TGID checks
+ * - Exact 64-bit group_leader->start_boottime lifetime binding (zero wildcard, no coarse ticks)
+ * - Direct child lifetime binding in tp_btf/sched_process_fork
+ * - Group-leader-safe worker matching & signal->live idempotent exit retirement
  */
 
 #include "vmlinux.h"
@@ -26,8 +28,7 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 #define AF_INET6 10
 #endif
 
-/* Hash map tracking the target MCP server TGID (init_pid_ns) and its child processes.
- * Value is expected start_boottime tick (0 for kernel-forked descendants). */
+/* Hash map tracking enrolled init_pid_ns TGID -> exact 64-bit group_leader->start_boottime */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 4096);
@@ -35,28 +36,13 @@ struct {
     __type(value, __u64);
 } target_pids SEC(".maps");
 
-/* Namespace-scoped initial PID registration (handles Docker/container PID namespaces) */
-struct pidns_config {
-    __u64 dev;
-    __u64 ino;
-    __u64 tick_ns;
-    __u8  enabled;
-    __u8  _pad[7];
-};
-
+/* Single-entry enrollment configuration populated by collector before readiness */
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(max_entries, 1);
     __type(key, __u32);
-    __type(value, struct pidns_config);
-} pidns_cfg SEC(".maps");
-
-struct {
-    __uint(type, BPF_MAP_TYPE_HASH);
-    __uint(max_entries, 256);
-    __type(key, __u32);
-    __type(value, __u64);
-} target_ns_pids SEC(".maps");
+    __type(value, struct enroll_config);
+} enroll_cfg SEC(".maps");
 
 /* Ring buffer for streaming normalized events to userspace */
 struct {
@@ -124,45 +110,27 @@ static __always_inline void inc_stat(__u32 idx) {
     }
 }
 
-static __always_inline bool start_tick_matches(__u64 expected_tick, struct pidns_config *cfg) {
-    if (expected_tick == 0 || !cfg || cfg->tick_ns == 0) {
-        return true;
-    }
-    struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
-    __u64 boot_ns = BPF_CORE_READ(task, start_boottime);
-    __u64 actual_tick = boot_ns / cfg->tick_ns;
-    /* Allow +/-1 tick tolerance for integer rounding between /proc/stat and start_boottime */
-    return (actual_tick >= expected_tick - 1) && (actual_tick <= expected_tick + 1);
+static __always_inline __u64 task_leader_boot_ns(struct task_struct *task) {
+    return BPF_CORE_READ(task, group_leader, start_boottime);
 }
 
-static __always_inline bool is_target_process(__u32 tgid) {
+static __always_inline bool is_task_enrolled(struct task_struct *task, __u32 tgid) {
     __u32 zero = 0;
-    struct pidns_config *cfg = bpf_map_lookup_elem(&pidns_cfg, &zero);
-
-    __u64 *tracked = bpf_map_lookup_elem(&target_pids, &tgid);
-    if (tracked != NULL) {
-        return start_tick_matches(*tracked, cfg);
-    }
-
-    if (!cfg || !cfg->enabled) {
+    struct enroll_config *cfg = bpf_map_lookup_elem(&enroll_cfg, &zero);
+    if (!cfg || cfg->enrolled != 1) {
         return false;
     }
-
-    struct bpf_pidns_info nsdata = {};
-    if (bpf_get_ns_current_pid_tgid(cfg->dev, cfg->ino, &nsdata, sizeof(nsdata)) == 0) {
-        __u32 ns_tgid = nsdata.tgid;
-        __u64 *ns_expected = bpf_map_lookup_elem(&target_ns_pids, &ns_tgid);
-        if (ns_expected != NULL) {
-            if (!start_tick_matches(*ns_expected, cfg)) {
-                return false;
-            }
-            /* Promote init-ns TGID into target_pids with bound start_boottime tick */
-            __u64 exp = *ns_expected;
-            bpf_map_update_elem(&target_pids, &tgid, &exp, BPF_ANY);
-            return true;
-        }
+    __u64 *expected_boot = bpf_map_lookup_elem(&target_pids, &tgid);
+    if (!expected_boot || *expected_boot == 0) {
+        return false;
     }
-    return false;
+    __u64 actual_boot = task_leader_boot_ns(task);
+    return actual_boot != 0 && actual_boot == *expected_boot;
+}
+
+static __always_inline bool is_current_enrolled(__u32 tgid) {
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
+    return is_task_enrolled(task, tgid);
 }
 
 static __always_inline void init_event_common(struct mcp_event *evt, __u32 type, __u64 pid_tgid) {
@@ -175,21 +143,46 @@ static __always_inline void init_event_common(struct mcp_event *evt, __u32 type,
     bpf_get_current_comm(&evt->comm, sizeof(evt->comm));
 }
 
-/* 1. Track process tree propagation across forks */
-SEC("tracepoint/sched/sched_process_fork")
-int handle_process_fork(struct trace_event_raw_sched_process_fork *ctx) {
-    __u64 pid_tgid = bpf_get_current_pid_tgid();
-    __u32 parent_tgid = (__u32)(pid_tgid >> 32);
-    __u32 parent_tid = ctx->parent_pid;
-    __u32 child_pid = ctx->child_pid;
+static __always_inline bool match_enroll_nonce(const char *path, const struct enroll_config *cfg) {
+    if (cfg->nonce_len == 0 || cfg->nonce_len >= ENROLL_PATH_LEN) {
+        return false;
+    }
+    #pragma unroll
+    for (int i = 0; i < ENROLL_PATH_LEN; i++) {
+        if ((__u32)i == cfg->nonce_len) {
+            return path[i] == '\0';
+        }
+        if (path[i] != cfg->nonce_path[i]) {
+            return false;
+        }
+    }
+    return false;
+}
 
-    if (!is_target_process(parent_tgid) && !is_target_process(parent_tid)) {
+/* 1. Direct child lifetime enrollment in BTF raw fork tracepoint */
+SEC("tp_btf/sched_process_fork")
+int BPF_PROG(handle_process_fork, struct task_struct *parent, struct task_struct *child) {
+    __u32 parent_tgid = BPF_CORE_READ(parent, tgid);
+    __u32 child_tgid = BPF_CORE_READ(child, tgid);
+
+    if (!is_task_enrolled(parent, parent_tgid)) {
         return 0;
     }
 
-    __u64 zero_tick = 0;
-    if (bpf_map_update_elem(&target_pids, &child_pid, &zero_tick, BPF_ANY) != 0) {
+    /* CLONE_THREAD worker threads share parent->group_leader->start_boottime */
+    if (child_tgid == parent_tgid) {
+        return 0;
+    }
+
+    __u64 child_boot_ns = task_leader_boot_ns(child);
+    if (child_boot_ns == 0) {
         inc_stat(MCP_STAT_MAP_INSERT_FAILS);
+        return 0;
+    }
+
+    if (bpf_map_update_elem(&target_pids, &child_tgid, &child_boot_ns, BPF_ANY) != 0) {
+        inc_stat(MCP_STAT_MAP_INSERT_FAILS);
+        return 0;
     }
 
     struct mcp_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
@@ -198,8 +191,10 @@ int handle_process_fork(struct trace_event_raw_sched_process_fork *ctx) {
         return 0;
     }
     __builtin_memset(evt, 0, sizeof(*evt));
+    __u64 pid_tgid = bpf_get_current_pid_tgid();
     init_event_common(evt, MCP_EVENT_FORK, pid_tgid);
-    evt->pid = child_pid;
+    evt->pid = child_tgid;
+    evt->tid = BPF_CORE_READ(child, pid);
     evt->ppid = parent_tgid;
     evt->attempt = 0;
 
@@ -207,14 +202,14 @@ int handle_process_fork(struct trace_event_raw_sched_process_fork *ctx) {
     return 0;
 }
 
-/* 2. Track process exits and clean up target_pids + inflight correlation maps */
+/* 2. Idempotent final process retirement using signal->live */
 SEC("tracepoint/sched/sched_process_exit")
 int handle_process_exit(struct trace_event_raw_sched_process_template *ctx) {
+    (void)ctx;
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     __u32 tgid = (__u32)(pid_tgid >> 32);
-    __u32 tid = (__u32)pid_tgid;
 
-    if (!is_target_process(tgid) && !is_target_process(tid)) {
+    if (!is_current_enrolled(tgid)) {
         return 0;
     }
 
@@ -222,29 +217,15 @@ int handle_process_exit(struct trace_event_raw_sched_process_template *ctx) {
     bpf_map_delete_elem(&inflight_openat, &pid_tgid);
     bpf_map_delete_elem(&inflight_connect, &pid_tgid);
 
-    /* signal->live is decremented in do_exit() BEFORE trace_sched_process_exit fires:
-     * live_threads > 0 means other live threads remain; <= 0 means last live thread exited. */
+    /* signal->live is decremented in do_exit() BEFORE sched_process_exit fires:
+     * live > 0 means other live threads remain in the thread group. */
     struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
     int live_threads = BPF_CORE_READ(task, signal, live.counter);
     if (live_threads > 0) {
-        if (tid != tgid) {
-            bpf_map_delete_elem(&target_pids, &tid);
-        }
         return 0;
     }
-    if (tid != tgid) {
-        bpf_map_delete_elem(&target_pids, &tid);
-    }
+
     bpf_map_delete_elem(&target_pids, &tgid);
-    __u32 zero = 0;
-    struct pidns_config *cfg = bpf_map_lookup_elem(&pidns_cfg, &zero);
-    if (cfg && cfg->enabled) {
-        struct bpf_pidns_info nsdata = {};
-        if (bpf_get_ns_current_pid_tgid(cfg->dev, cfg->ino, &nsdata, sizeof(nsdata)) == 0) {
-            __u32 ns_tgid = nsdata.tgid;
-            bpf_map_delete_elem(&target_ns_pids, &ns_tgid);
-        }
-    }
 
     struct mcp_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
     if (!evt) {
@@ -259,13 +240,13 @@ int handle_process_exit(struct trace_event_raw_sched_process_template *ctx) {
     return 0;
 }
 
-/* 3. Track executable launches (sched_process_exec) */
+/* 3. Track executable launches (including nonleader exec) */
 SEC("tracepoint/sched/sched_process_exec")
 int handle_process_exec(struct trace_event_raw_sched_process_exec *ctx) {
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     __u32 tgid = (__u32)(pid_tgid >> 32);
 
-    if (!is_target_process(tgid)) {
+    if (!is_current_enrolled(tgid)) {
         return 0;
     }
 
@@ -289,17 +270,82 @@ int handle_process_exec(struct trace_event_raw_sched_process_exec *ctx) {
     return 0;
 }
 
-/* 4. Track filesystem openat entry + exit (to capture return_code) */
+/* 4. Barrier enrollment + filesystem openat entry/exit */
 SEC("tracepoint/syscalls/sys_enter_openat")
 int handle_sys_enter_openat(struct trace_event_raw_sys_enter *ctx) {
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     __u32 tgid = (__u32)(pid_tgid >> 32);
+    __u32 zero = 0;
 
-    if (!is_target_process(tgid)) {
+    struct enroll_config *cfg = bpf_map_lookup_elem(&enroll_cfg, &zero);
+    if (!cfg) {
         return 0;
     }
 
-    __u32 zero = 0;
+    if (cfg->enrolled == 0) {
+        /* One-shot authenticated barrier enrollment */
+        __u32 uid = (__u32)bpf_get_current_uid_gid();
+        if (uid != cfg->expected_uid) {
+            return 0;
+        }
+        if (cfg->pidns_enabled) {
+            struct bpf_pidns_info nsdata = {};
+            if (bpf_get_ns_current_pid_tgid(cfg->pidns_dev, cfg->pidns_ino, &nsdata, sizeof(nsdata)) != 0) {
+                return 0;
+            }
+            if (nsdata.tgid != cfg->expected_tgid) {
+                return 0;
+            }
+        } else {
+            if (tgid != cfg->expected_tgid) {
+                return 0;
+            }
+        }
+
+        struct openat_ctx *sc = bpf_map_lookup_elem(&openat_scratch, &zero);
+        if (!sc) {
+            return 0;
+        }
+        __builtin_memset(sc, 0, sizeof(*sc));
+        const char *pathname = (const char *)ctx->args[1];
+        long n = bpf_probe_read_user_str(&sc->path, ENROLL_PATH_LEN, pathname);
+        if (n <= 0 || n >= ENROLL_PATH_LEN) {
+            return 0;
+        }
+        if (!match_enroll_nonce(sc->path, cfg)) {
+            return 0;
+        }
+
+        /* Atomic one-shot enrollment transition (64-bit BPF_CMPXCHG) */
+        if (!__sync_bool_compare_and_swap(&cfg->enrolled, 0ULL, 1ULL)) {
+            return 0;
+        }
+
+        struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
+        __u64 boot_ns = task_leader_boot_ns(task);
+        if (boot_ns == 0 || bpf_map_update_elem(&target_pids, &tgid, &boot_ns, BPF_ANY) != 0) {
+            inc_stat(MCP_STAT_MAP_INSERT_FAILS);
+            return 0;
+        }
+
+        struct mcp_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
+        if (!evt) {
+            inc_stat(MCP_STAT_RINGBUF_DROPS);
+            return 0;
+        }
+        __builtin_memset(evt, 0, sizeof(*evt));
+        init_event_common(evt, MCP_EVENT_ENROLLED, pid_tgid);
+        evt->pid = cfg->expected_tgid;
+        evt->tid = cfg->expected_tgid;
+        evt->attempt = 0;
+        bpf_ringbuf_submit(evt, 0);
+        return 0;
+    }
+
+    if (!is_current_enrolled(tgid)) {
+        return 0;
+    }
+
     struct openat_ctx *sc = bpf_map_lookup_elem(&openat_scratch, &zero);
     if (!sc) {
         return 0;
@@ -309,6 +355,9 @@ int handle_sys_enter_openat(struct trace_event_raw_sys_enter *ctx) {
     const char *pathname = (const char *)ctx->args[1];
     sc->flags = (__u32)ctx->args[2];
     long n = bpf_probe_read_user_str(&sc->path, sizeof(sc->path), pathname);
+    if (n <= 0) {
+        return 0;
+    }
     if (n == sizeof(sc->path)) {
         sc->truncated = 1;
     }
@@ -324,7 +373,7 @@ int handle_sys_exit_openat(struct trace_event_raw_sys_exit *ctx) {
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     __u32 tgid = (__u32)(pid_tgid >> 32);
 
-    if (!is_target_process(tgid)) {
+    if (!is_current_enrolled(tgid)) {
         return 0;
     }
 
@@ -352,13 +401,13 @@ int handle_sys_exit_openat(struct trace_event_raw_sys_exit *ctx) {
     return 0;
 }
 
-/* 5. Track network socket connections entry + exit (IPv4, IPv6, UNIX) */
+/* 5. Network socket connections entry + exit (IPv4, IPv6, UNIX) */
 SEC("tracepoint/syscalls/sys_enter_connect")
 int handle_sys_enter_connect(struct trace_event_raw_sys_enter *ctx) {
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     __u32 tgid = (__u32)(pid_tgid >> 32);
 
-    if (!is_target_process(tgid)) {
+    if (!is_current_enrolled(tgid)) {
         return 0;
     }
 
@@ -403,7 +452,6 @@ int handle_sys_enter_connect(struct trace_event_raw_sys_enter *ctx) {
         if (n == sizeof(sc->path)) {
             sc->truncated = 1;
         } else if (n == 1) {
-            /* Possible abstract Unix domain socket (leading NUL byte) */
             char first = 0;
             bpf_probe_read_user(&first, 1, un_user->sun_path);
             if (first == '\0') {
@@ -424,7 +472,7 @@ int handle_sys_exit_connect(struct trace_event_raw_sys_exit *ctx) {
     __u64 pid_tgid = bpf_get_current_pid_tgid();
     __u32 tgid = (__u32)(pid_tgid >> 32);
 
-    if (!is_target_process(tgid)) {
+    if (!is_current_enrolled(tgid)) {
         return 0;
     }
 

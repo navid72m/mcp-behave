@@ -156,10 +156,26 @@ def test_explicit_unavailable_tracer_fails_before_launching_target(tmp_path, cap
     assert rc == 2
     assert not marker.exists()
     err = capsys.readouterr().err
-    assert "unavailable" in err.lower()
+    assert "wrap-only monitoring" in err.lower()
     assert "--tracer auto" in err
 
-    with pytest.raises(RuntimeError, match="unavailable"):
+    rc_wrap = cli.main([
+        "wrap", "--tracer", "ebpf", "--",
+        "python3", "-c", f"import pathlib; pathlib.Path({str(marker)!r}).touch()",
+    ])
+    assert rc_wrap == 2
+    assert not marker.exists()
+    err_wrap = capsys.readouterr().err
+    assert "unavailable" in err_wrap.lower()
+
+    rc_enforce = cli.main([
+        "wrap", "--enforce", "--tracer", "ebpf", "--",
+        "python3", "-c", f"import pathlib; pathlib.Path({str(marker)!r}).touch()",
+    ])
+    assert rc_enforce == 2
+    assert not marker.exists()
+
+    with pytest.raises(RuntimeError, match="wrap-only monitoring"):
         probe.detect_tracer("ebpf")
 
 
@@ -258,5 +274,5 @@ def test_ebpf_fails_fast_even_with_mock_env_var(monkeypatch):
 
     monkeypatch.setenv("MCP_BEHAVE_MOCK_EBPF", "1")
     monkeypatch.setattr(ebpf_mod, "is_ebpf_supported", lambda: (False, "unsupported-test"))
-    with pytest.raises(RuntimeError, match="unavailable"):
+    with pytest.raises(RuntimeError, match="wrap-only monitoring"):
         probe.detect_tracer("ebpf")

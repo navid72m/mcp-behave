@@ -400,23 +400,10 @@ def _tracer_setup(server_cmd: list[str], trace_file: str,
         return server_cmd, "", {}
 
     if tracer_override == "ebpf":
-        from .ebpf import find_ebpf_artifacts, is_ebpf_supported
-        supported, reason = is_ebpf_supported()
-        if not supported:
-            raise RuntimeError(
-                f"Requested tracer 'ebpf' is unavailable: {reason}. "
-                "Use --tracer auto or --no-trace."
-            )
-        collector_bin, bpf_obj = find_ebpf_artifacts()
-        if not collector_bin or not bpf_obj:
-            raise RuntimeError(
-                "Requested tracer 'ebpf' is unavailable: experimental eBPF collector artifacts "
-                "are not built in src/mcp_behave/ebpf/build/. Use --tracer auto or --no-trace."
-            )
-        return server_cmd, "ebpf", {
-            "MCP_BEHAVE_TRACE_FILE": trace_file,
-            "MCP_BEHAVE_TRACER": "ebpf",
-        }
+        raise RuntimeError(
+            "Requested tracer 'ebpf' is not supported for 'audit' in this experimental release "
+            "(wrap-only monitoring). Use 'mcp-behave wrap --tracer ebpf' or 'mcp-behave --tracer auto'."
+        )
 
     if platform.system() == "Darwin":
         if tracer_override and tracer_override not in ("dylib", "native", "auto"):

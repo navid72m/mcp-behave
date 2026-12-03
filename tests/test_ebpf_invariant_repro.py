@@ -72,11 +72,24 @@ def test_repro_d_stderr_before_stdout_misclassified_as_unknown():
         "return_code": 3, "attempt": 0, "truncated": 0,
     }).encode() + b"\n"
     sd_line = json.dumps({
-        "shutdown": True, "generation_id": 1,
-        "events_received": 1, "events_delivered": 1,
-        "ringbuf_drops": 0, "map_insert_fails": 0,
-        "inflight_drops": 0, "invalid_records": 0, "write_errors": 0,
-        "stats_ok": True, "drain_ok": True,
+        "record_type": "collector_closure",
+        "schema_version": 1,
+        "session_id": "s_d1",
+        "generation_id": 1,
+        "phase": "closed",
+        "enrolled": True,
+        "producer_quiesced": True,
+        "native_events_received": 1,
+        "native_events_delivered": 1,
+        "native_control_events_delivered": 0,
+        "native_ringbuf_drops": 0,
+        "native_map_insert_fails": 0,
+        "native_inflight_drops": 0,
+        "native_invalid_records": 0,
+        "native_write_errors": 0,
+        "stats_ok": True,
+        "drain_ok": True,
+        "collector_error": None,
     }).encode() + b"\n"
 
     class DelayedStdout:

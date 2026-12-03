@@ -16,11 +16,11 @@ This ADR defines the privilege boundary, implemented authorization controls, dep
 | :--- | :--- | :--- |
 | **Authenticate requesting user** | OS kernel (`getuid()`) | Kernel-enforced process UID of caller invoking `mcp-behave-ebpf-collector`. |
 | **Authorize monitoring target** | `collector.c` | When `getuid() != 0`, rejects `pid <= 1` and verifies `/proc/<pid>` is a directory owned by `getuid()` (`pst.st_uid == caller_uid`). |
-| **Establish target identity** | `wrap_monitor.py` + `barrier.c` | Pre-exec `mcp-behave-ebpf-barrier` publishes PID over `0600` FIFO; `wrap_monitor.py` records `(starttime_ticks, uid)` from `/proc/<pid>/stat` & `status` before release. |
+| **Establish target identity** | `wrap_monitor.py` + `barrier.c` + `mcp_behave.bpf.c` | Two-stage barrier (`pid.fifo`, `go.fifo`, `ack.fifo`): `barrier.c` publishes PID, receives `/mcpb_enroll_<128bit_nonce>` on `go.fifo`, issues `openat` (VFS lookup in `/`), and waits on `ack.fifo`. Kernel `sys_enter_openat` verifies `uid`, `pidns`/`tgid`, and `nonce_path`, atomically flips `enroll_cfg->enrolled` via `BPF_CMPXCHG`, records exact `group_leader->start_boottime`, and emits `MCP_EVENT_ENROLLED` before `ack.fifo` releases `execvp`. |
 | **Select & validate BPF object** | `collector.c` | Opens `--bpf-obj` with `O_RDONLY \| O_NOFOLLOW \| O_CLOEXEC`, verifies `fstat` `S_ISREG`, rejects group/world-writable (`S_IWGRP \| S_IWOTH`), requires `st_uid == 0` when non-root/setuid, reads bounded bytes (<=16 MiB) into memory, and loads via `bpf_object__open_mem()` (no path-reopen TOCTOU). |
-| **Attach BPF & manage FDs** | `collector.c` | Loads & attaches tracepoints; `libbpf` FDs, `epoll_create1(EPOLL_CLOEXEC)`, `eventfd(EFD_CLOEXEC)`, and `--out` (`O_NOFOLLOW \| O_CLOEXEC`) are close-on-exec and never inherited by target. |
+| **Attach BPF & manage FDs** | `collector.c` | Loads & attaches allowlisted tracepoints (`tp_btf/sched_process_fork`, `sched_process_exit`, `sched_process_exec`, `openat`, `connect`); `libbpf` FDs, `epoll_create1(EPOLL_CLOEXEC)`, and `eventfd(EFD_CLOEXEC)` are close-on-exec and never inherited by target. |
 | **Drop privileges** | `collector.c` | Immediately after ringbuf setup and before `{"ready":true}`, calls `PR_SET_DUMPABLE=0`, `PR_SET_NO_NEW_PRIVS=1`, and `capset` with zeroed effective/permitted/inheritable masks. |
-| **Authorize recovery** | `wrap_monitor.py` | Requires `self._target_identity is not None and cur_id == self._target_identity` before spawning recovery collector; filters `/proc` descendants by `starttime >= root_starttime` and matching `uid`. |
+| **Runtime collector failure** | `wrap_monitor.py` | Automatic collector recovery is disabled (`max_recoveries = 0`). Unexpected collector exit records permanent coverage degradation (`loss_status = "unknown"`) without re-attaching. |
 
 ## 3. Privilege Mechanism Evaluation
 

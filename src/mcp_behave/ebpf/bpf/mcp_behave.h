@@ -7,15 +7,29 @@
 #define MCP_EVENT_SCHEMA_VERSION 1
 #define TASK_COMM_LEN 16
 #define MAX_PATH_LEN  256
+#define ENROLL_PATH_LEN 64
 
 /* Event types */
 enum mcp_event_type {
-    MCP_EVENT_EXEC    = 1,
-    MCP_EVENT_FORK    = 2,
-    MCP_EVENT_OPEN    = 3,
-    MCP_EVENT_CONNECT = 4,
-    MCP_EVENT_UNIX    = 5,
-    MCP_EVENT_EXIT    = 6,
+    MCP_EVENT_EXEC     = 1,
+    MCP_EVENT_FORK     = 2,
+    MCP_EVENT_OPEN     = 3,
+    MCP_EVENT_CONNECT  = 4,
+    MCP_EVENT_UNIX     = 5,
+    MCP_EVENT_EXIT     = 6,
+    MCP_EVENT_ENROLLED = 7,
+};
+
+struct enroll_config {
+    unsigned long long pidns_dev;
+    unsigned long long pidns_ino;
+    unsigned long long enrolled;
+    unsigned int       expected_tgid;
+    unsigned int       expected_uid;
+    unsigned char      pidns_enabled;
+    unsigned char      nonce_len;
+    unsigned char      _pad[6];
+    char               nonce_path[ENROLL_PATH_LEN];
 };
 
 /* Kernel-side accounting indices in stats map */

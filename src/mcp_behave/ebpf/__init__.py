@@ -12,7 +12,6 @@ from .wrap_monitor import (
     STATE_DEGRADED,
     STATE_FAILED,
     STATE_INITIALIZING,
-    STATE_RECOVERING,
     STATE_STOPPED,
     STATE_STOPPING,
 )
@@ -25,7 +24,6 @@ __all__ = [
     "STATE_DEGRADED",
     "STATE_FAILED",
     "STATE_INITIALIZING",
-    "STATE_RECOVERING",
     "STATE_STOPPED",
     "STATE_STOPPING",
     "decode_mcp_event",

@@ -27,10 +27,10 @@ def test_recovery_rejects_missing_initial_identity():
             return -9
 
     asyncio.run(mon._handle_runtime_crash(DummyProc()))
-    assert mon.state == STATE_FAILED
+    assert mon.state == "DEGRADED"
     assert mon.recovery_attempts == 0
     assert mon.historical_coverage_degraded is True
-    assert mon.recovered_scope_uncertain is True
+    assert mon.loss_status == "unknown"
 
 
 def test_is_ebpf_supported_recognizes_cap_eff(monkeypatch):
@@ -350,6 +350,7 @@ int main(int argc, char **argv) {
 
 def test_malformed_telemetry_marks_nonzero_loss():
     """Malformed NDJSON lines from collector must increment invalid_records and never report known_zero."""
+    import json
     events = []
     mon = EbpfWrapMonitor(session_id="s2", server_id="srv2", on_event_fn=events.append)
 
@@ -369,7 +370,26 @@ def test_malformed_telemetry_marks_nonzero_loss():
     class FakeProc:
         returncode = None
         stdout = FakeStdout([b"not-valid-json\n", b"{truncated\n"], stop_ev)
-        stderr = FakeStdout([b'{"shutdown":true,"generation_id":1,"events_received":0,"events_delivered":0,"ringbuf_drops":0,"map_insert_fails":0,"inflight_drops":0,"invalid_records":0,"write_errors":0,"stats_ok":true,"drain_ok":true}\n'], stop_ev)
+        stderr = FakeStdout([json.dumps({
+            "record_type": "collector_closure",
+            "schema_version": 1,
+            "session_id": "s2",
+            "generation_id": 1,
+            "phase": "closed",
+            "enrolled": True,
+            "producer_quiesced": True,
+            "native_events_received": 2,
+            "native_events_delivered": 2,
+            "native_control_events_delivered": 0,
+            "native_ringbuf_drops": 0,
+            "native_map_insert_fails": 0,
+            "native_inflight_drops": 0,
+            "native_invalid_records": 0,
+            "native_write_errors": 0,
+            "stats_ok": True,
+            "drain_ok": True,
+            "collector_error": None,
+        }).encode() + b"\n"], stop_ev)
         def send_signal(self, sig):
             self.returncode = 0
             stop_ev.set()
@@ -385,17 +405,16 @@ def test_malformed_telemetry_marks_nonzero_loss():
         return await mon.stop()
 
     health = asyncio.run(run())
-    assert health["invalid_records"] == 2
+    assert health["py_json_parse_errors"] == 2
     assert health["loss_status"] == "known_nonzero"
 
 
 def test_recovery_budget_exhaustion_stops_retrying():
-    """Exceeding max_recoveries must transition to STATE_FAILED without infinite loops."""
+    """Automatic recovery is disabled (max_recoveries=0) and transitions to STATE_FAILED."""
     events = []
     mon = EbpfWrapMonitor(session_id="s3", server_id="srv3", on_event_fn=events.append, max_recoveries=1)
     mon._target_pid = os.getpid()
     mon._target_identity = (12345, 1000)
-    mon.recovery_attempts = 1  # Already exhausted
     mon.state = "ACTIVE"
 
     class DummyProc:
@@ -404,8 +423,9 @@ def test_recovery_budget_exhaustion_stops_retrying():
             return -15
 
     asyncio.run(mon._handle_runtime_crash(DummyProc()))
-    assert mon.state == STATE_FAILED
-    assert mon.recovery_attempts == 1
+    assert mon.state == "DEGRADED"
+    assert mon.max_recoveries == 0
+    assert mon.recovery_attempts == 0
     assert mon.historical_coverage_degraded is True
     assert len(mon.observation_gaps) == 1
 

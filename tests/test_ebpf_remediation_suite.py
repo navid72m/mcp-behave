@@ -67,7 +67,26 @@ def test_h3_shutdown_reconciliation_rejects_bad_schema_and_count_mismatch():
         returncode = 0
         stdout = FakeStream([])
         stderr = FakeStream([
-            b'{"shutdown":true,"generation_id":1,"events_received":0,"events_delivered":0,"ringbuf_drops":0,"map_insert_fails":0,"inflight_drops":0,"invalid_records":0,"write_errors":0,"stats_ok":false,"drain_ok":true}\n'
+            json.dumps({
+                "record_type": "collector_closure",
+                "schema_version": 1,
+                "session_id": "s_h3",
+                "generation_id": 1,
+                "phase": "closed",
+                "enrolled": True,
+                "producer_quiesced": True,
+                "native_events_received": 0,
+                "native_events_delivered": 0,
+                "native_control_events_delivered": 0,
+                "native_ringbuf_drops": 0,
+                "native_map_insert_fails": 0,
+                "native_inflight_drops": 0,
+                "native_invalid_records": 0,
+                "native_write_errors": 0,
+                "stats_ok": False,
+                "drain_ok": True,
+                "collector_error": None,
+            }).encode() + b"\n"
         ])
         async def wait(self):
             return 0
@@ -104,7 +123,26 @@ def test_h3_valid_zero_loss_closure_positive_control():
 
     stop_ev = asyncio.Event()
     ev_line = json.dumps({"schema_version": 1, "event": "file_open", "pid": 10, "tid": 10, "ppid": 1, "uid": 0, "timestamp_ns": 1000000000, "comm": "p", "path": "/tmp/a", "flags": 0, "af_family": 0, "port": 0, "ip": "", "return_code": 3, "attempt": 0, "truncated": 0}).encode() + b"\n"
-    sd_line = json.dumps({"shutdown": True, "generation_id": 1, "events_received": 1, "events_delivered": 1, "ringbuf_drops": 0, "map_insert_fails": 0, "inflight_drops": 0, "invalid_records": 0, "write_errors": 0, "stats_ok": True, "drain_ok": True}).encode() + b"\n"
+    sd_line = json.dumps({
+        "record_type": "collector_closure",
+        "schema_version": 1,
+        "session_id": "s_h3_ok",
+        "generation_id": 1,
+        "phase": "closed",
+        "enrolled": True,
+        "producer_quiesced": True,
+        "native_events_received": 1,
+        "native_events_delivered": 1,
+        "native_control_events_delivered": 0,
+        "native_ringbuf_drops": 0,
+        "native_map_insert_fails": 0,
+        "native_inflight_drops": 0,
+        "native_invalid_records": 0,
+        "native_write_errors": 0,
+        "stats_ok": True,
+        "drain_ok": True,
+        "collector_error": None,
+    }).encode() + b"\n"
 
     class ProcOk:
         returncode = None

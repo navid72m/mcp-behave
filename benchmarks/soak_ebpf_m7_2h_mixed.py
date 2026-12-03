@@ -40,7 +40,8 @@ while True:
         resp = {"jsonrpc":"2.0","id":mid,"result":{"tools":[
             {"name":"file_rw","description":"Read and write synthetic file","inputSchema":{"type":"object"}},
             {"name":"net_local","description":"Local TCP connect","inputSchema":{"type":"object"}},
-            {"name":"subproc_true","description":"Authorized fixture subprocess","inputSchema":{"type":"object"}}
+            {"name":"subproc_true","description":"Authorized fixture subprocess","inputSchema":{"type":"object"}},
+            {"name":"delayed_worker","description":"Delayed thread file open","inputSchema":{"type":"object"}}
         ]}}
     elif m == "tools/call":
         tname = (req.get("params") or {}).get("name")
@@ -58,6 +59,16 @@ while True:
             s.close()
         elif tname == "subproc_true":
             subprocess.run(["/bin/true"], check=True)
+        elif tname == "delayed_worker":
+            import threading, time as _t
+            dw_path = os.path.join(os.path.dirname(rw_path), "delayed_worker.txt")
+            def _worker():
+                _t.sleep(0.15)
+                with open(dw_path, "w") as f:
+                    f.write("delayed\\n")
+            th = threading.Thread(target=_worker)
+            th.start()
+            th.join()
         resp = {"jsonrpc":"2.0","id":mid,"result":{"content":[{"type":"text","text":"ok"}]}}
     else:
         continue
@@ -65,7 +76,7 @@ while True:
     sys.stdout.flush()
 """
 
-EXPECTED_TOOLS = ("file_rw", "net_local", "subproc_true")
+EXPECTED_TOOLS = ("file_rw", "net_local", "subproc_true", "delayed_worker")
 
 
 @dataclass
@@ -840,6 +851,15 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 for r, lat_ms in await asyncio.gather(*burst_coros):
                     _record_call_result(r, lat_ms, "file_rw")
 
+                if cycle == 1 or cycle % 20 == 0:
+                    req_id += 1
+                    r, lat_ms = await client.rpc(
+                        {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "delayed_worker", "arguments": {}}},
+                        timeout_s=config.rpc_timeout_s,
+                        write_timeout_s=config.write_timeout_s,
+                    )
+                    _record_call_result(r, lat_ms, "delayed_worker")
+
                 if cycle % 5 == 0:
                     req_id += 1
                     r, lat_ms = await client.rpc(
@@ -957,6 +977,10 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 if not isinstance(final_tr, dict):
                     failure_reasons.append("Final os_tracing payload is not a JSON object")
                 else:
+                    if final_tr.get("record_type") != "reconciled_collector_closure":
+                        failure_reasons.append(f"Final os_tracing record_type={final_tr.get('record_type')!r} (expected 'reconciled_collector_closure')")
+                    if final_tr.get("verdict") != "known_zero":
+                        failure_reasons.append(f"Final os_tracing verdict={final_tr.get('verdict')!r} (expected 'known_zero')")
                     if final_tr.get("loss_status") != "known_zero":
                         failure_reasons.append(f"Final os_tracing loss_status={final_tr.get('loss_status')!r} (expected 'known_zero')")
                     if final_tr.get("total_loss_known") is not True:
@@ -965,14 +989,43 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                         failure_reasons.append(f"Final os_tracing known_min_loss={final_tr.get('known_min_loss')!r} (expected 0)")
                     if final_tr.get("shutdown_reconciled") is not True:
                         failure_reasons.append(f"Final os_tracing shutdown_reconciled={final_tr.get('shutdown_reconciled')!r} (expected True)")
+                    if final_tr.get("stdout_eof") is not True or final_tr.get("stderr_eof") is not True:
+                        failure_reasons.append(f"Final os_tracing stdout_eof={final_tr.get('stdout_eof')!r} stderr_eof={final_tr.get('stderr_eof')!r}")
                     if final_tr.get("stats_ok") is not True or final_tr.get("drain_ok") is not True:
                         failure_reasons.append(f"Final os_tracing stats_ok={final_tr.get('stats_ok')!r} drain_ok={final_tr.get('drain_ok')!r}")
+                    py_acc = final_tr.get("py_events_accepted")
+                    if isinstance(py_acc, bool) or not isinstance(py_acc, int) or py_acc <= 0:
+                        failure_reasons.append(f"Final os_tracing py_events_accepted={py_acc!r} (expected int > 0)")
                     ev_rx = final_tr.get("events_received")
                     ev_del = final_tr.get("events_delivered")
                     if isinstance(ev_rx, bool) or not isinstance(ev_rx, int) or ev_rx <= 0:
                         failure_reasons.append(f"Final os_tracing events_received={ev_rx!r} (expected int > 0)")
                     if ev_del != ev_rx:
                         failure_reasons.append(f"Final os_tracing events_delivered={ev_del!r} != events_received={ev_rx!r}")
+
+            file_evts = [
+                e for e in events
+                if e.get("event") in ("file_open", "file_write") or e.get("kind") in ("file_open", "file_write")
+            ]
+            net_evts = [
+                e for e in events
+                if e.get("event") == "network_connect" or e.get("kind") == "network_connect"
+            ]
+            exec_evts = [
+                e for e in events
+                if e.get("event") == "process_exec" or e.get("kind") == "process_exec"
+            ]
+            if not file_evts:
+                failure_reasons.append("Missing expected file_open/file_write OS telemetry events")
+            if not net_evts:
+                failure_reasons.append("Missing expected network_connect OS telemetry events")
+            if not exec_evts:
+                failure_reasons.append("Missing expected process_exec OS telemetry events")
+            if not any(
+                "delayed_worker.txt" in str(e.get("target") or (e.get("payload") or {}).get("target") or "")
+                for e in file_evts
+            ):
+                failure_reasons.append("Missing delayed_worker.txt file_rw OS telemetry event")
 
             if ok_calls <= 0:
                 failure_reasons.append("No successful RPC tool calls recorded")

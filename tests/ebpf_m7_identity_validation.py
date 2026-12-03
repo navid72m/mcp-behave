@@ -101,46 +101,35 @@ int main(int argc, char **argv) {
 
 
 def run_ebpf_case(bin_path: Path, mode: str, tmpdir: Path) -> dict:
-    out_jsonl = tmpdir / f"{mode}.jsonl"
-    # Spawn target stopped via python preexec or wrapper shell that waits for SIGCONT
-    # Easier: launch a tiny python wrapper that prints its PID, waits for a byte on pipe, then execs bin_path
-    r_fd, w_fd = os.pipe()
-    os.set_inheritable(r_fd, True)
-    target = subprocess.Popen(
-        [
-            "python3",
-            "-c",
-            f"import os; os.read({r_fd}, 1); os.execv({repr(str(bin_path))}, [{repr(str(bin_path))}, {repr(mode)}, {repr(str(tmpdir))}])",
-        ],
-        pass_fds=(r_fd,),
-    )
-    os.close(r_fd)
+    import asyncio
+    from mcp_behave.ebpf import EbpfWrapMonitor
 
-    col = subprocess.Popen(
-        [str(COLLECTOR), "--bpf-obj", str(BPF_OBJ), "--pid", str(target.pid), "--out", str(out_jsonl)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    ready = False
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        line = col.stderr.readline()
-        if '"ready":true' in line:
-            ready = True
-            break
-    assert ready, f"Collector failed to become ready for {mode}"
+    async def _run() -> dict:
+        events: list[dict] = []
 
-    # Release target
-    os.write(w_fd, b"1")
-    os.close(w_fd)
-    rc = target.wait(timeout=10)
-    time.sleep(0.15)
-    col.terminate()
-    _, col_err = col.communicate(timeout=5)
+        def _on_ev(ev: BehavioralEvent) -> None:
+            events.append({"event": ev.event, "path": ev.target})
 
-    events = [json.loads(line) for line in out_jsonl.read_text().splitlines() if line.strip()]
-    return {"rc": rc, "events": events, "collector_stderr": col_err.strip()}
+        mon = EbpfWrapMonitor(
+            session_id=f"m7_id_{mode}",
+            server_id=f"m7_srv_{mode}",
+            on_event_fn=_on_ev,
+        )
+        cmd = mon.prepare_barrier_command([str(bin_path), mode, str(tmpdir)])
+        target = await asyncio.create_subprocess_exec(*cmd)
+        try:
+            await mon.start_and_release(timeout=5.0)
+            rc = await asyncio.wait_for(target.wait(), timeout=10.0)
+            await asyncio.sleep(0.1)
+            health = await mon.stop()
+        finally:
+            if target.returncode is None:
+                target.kill()
+                await target.wait()
+            mon._cleanup_sync_files()
+        return {"rc": rc, "events": events, "health": health}
+
+    return asyncio.run(_run())
 
 
 def benchmark_attribution_capacities() -> list[dict]:
@@ -202,7 +191,7 @@ def main() -> int:
             ("multithreaded_fork", "fork_child_marker.txt"),
         ]:
             res = run_ebpf_case(bin_path, mode, tmpdir)
-            paths = [e.get("path", "") for e in res["events"] if e.get("event") == "file_open"]
+            paths = [e.get("path", "") for e in res["events"] if e.get("event") in ("file_open", "file_write")]
             exits = [e for e in res["events"] if e.get("event") == "process_exit"]
             matched = any(expected_marker in p for p in paths)
             extra_ok = True
@@ -210,11 +199,13 @@ def main() -> int:
                 extra_ok = any("fork_parent_after.txt" in p for p in paths)
             assert res["rc"] == 0, f"{mode} exited {res['rc']}"
             assert matched and extra_ok, f"{mode} missing marker {expected_marker} in {paths}"
+            assert res["health"]["verdict"] == "known_zero", f"{mode} health={res['health']}"
             summary["lifecycle"][mode] = {
                 "exit_code": res["rc"],
                 "total_events": len(res["events"]),
                 "exit_events": len(exits),
                 "marker_observed": matched and extra_ok,
+                "verdict": res["health"]["verdict"],
             }
 
         summary["capacity_study"] = benchmark_attribution_capacities()

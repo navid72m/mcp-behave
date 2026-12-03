@@ -76,9 +76,19 @@ for line in sys.stdin:
             {"name": "file_rw", "inputSchema": {"type": "object"}},
             {"name": "net_local", "inputSchema": {"type": "object"}},
             {"name": "subproc_true", "inputSchema": {"type": "object"}},
+            {"name": "delayed_worker", "inputSchema": {"type": "object"}},
         ]}}
     elif m == "tools/call":
         calls_seen += 1
+        tname = (req.get("params") or {}).get("name")
+        if tname == "file_rw":
+            emit_event("file_write", {"target": "/tmp/qual.txt"})
+        elif tname == "net_local":
+            emit_event("network_connect", {"target": "127.0.0.1:19991"})
+        elif tname == "subproc_true":
+            emit_event("process_exec", {"target": "/bin/true"})
+        elif tname == "delayed_worker":
+            emit_event("file_write", {"target": "/tmp/delayed_worker.txt"})
         if MODE == "hang_on_call":
             time.sleep(30)
             continue
@@ -104,14 +114,19 @@ if MODE == "ignore_shutdown":
 
 if MODE != "missing_final_telemetry":
     emit_event("os_tracing", {
+        "record_type": "reconciled_collector_closure",
         "status": "active",
         "backend": "ebpf",
+        "verdict": "known_zero",
         "shutdown_reconciled": True,
+        "stdout_eof": True,
+        "stderr_eof": True,
         "stats_ok": True,
         "drain_ok": True,
         "loss_status": "known_zero",
         "total_loss_known": True,
         "known_min_loss": 0,
+        "py_events_accepted": max(1, calls_seen),
         "events_received": max(1, calls_seen),
         "events_delivered": max(1, calls_seen),
     })

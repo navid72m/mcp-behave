@@ -1,18 +1,17 @@
 # Independent Review Handoff — Remediated Candidate (`dev/ebpf-experimental`)
 
 - **Development Branch:** `dev/ebpf-experimental`
-- **Previous Rejected Candidate:** `9fd2eca1052b073b67c07e230b96d114c5d2ce89`
+- **Previous Rejected Candidate:** `92a036115ed06bab9cc88b80a489e42b0fc99d3f`
 - **Protected `main` Baseline:** `761289a3847fde9929049b3e6d556604eeaad151`
 
-## 1. Security-Sensitive & Correctness Changes in Remediation
+## 1. Design A & Two-Layer Closure Changes
 
-- [`src/mcp_behave/ebpf/collector.c`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/collector.c) & [`sha256_inline.h`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/sha256_inline.h) & [`Makefile`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/Makefile): Trusted-artifact boundary (`O_NOFOLLOW` dir walk, SHA-256 verification, `bpf_object__open_mem`, prog/map allowlist), non-root `--bpf-obj`/`--out` rejection, `close_inherited_fds()`, `clearenv()`, setuid rejection, checked `drop_privileges_post_attach()`, authoritative `init_pid_ns` vs `pidns_cfg` registration, and quiesce-before-drain/stats shutdown ordering.
-- [`src/mcp_behave/ebpf/bpf/mcp_behave.bpf.c`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/bpf/mcp_behave.bpf.c): Cleanup `target_ns_pids` on final thread exit.
-- [`src/mcp_behave/ebpf/wrap_monitor.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/wrap_monitor.py) & [`src/mcp_behave/probe.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/probe.py): Remove Python `barrier.py` fallback, hold `pidfd`, enforce `generation_id`/schema/count reconciliation, separate `known_min_loss` from `total_loss_known`, add `_lifecycle_lock`, and preserve `pending`/`failed`/`write_intent` without fabricating `monotonic_ts`.
-- [`src/mcp_behave/wrap.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/wrap.py): Wire `_on_ebpf_degraded` to `_trigger_fail_closed` under `--enforce --fail-mode fail-closed`; fix initial `os_tracing` `"backend": "ebpf"`.
-- [`src/mcp_behave/attribution.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/attribution.py): Keep `_unfinished_eviction_active` sticky across `on_protocol_resync`.
-- [`src/mcp_behave/ebpf/loader.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/loader.py): Kernel floor `>= 5.11` and `vfs_cap_data` `security.capability` parsing.
-- [`src/mcp_behave/linux_tracer.c`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/linux_tracer.c): Single `500 µs` budget per `emit()`, atomic `g_dropped_records`, spinlock-protected `init_sink()`, permanent-error accounting.
+- [`src/mcp_behave/ebpf/bpf/mcp_behave.h`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/bpf/mcp_behave.h) & [`mcp_behave.bpf.c`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/bpf/mcp_behave.bpf.c): Design A one-shot authenticated `openat` enrollment (`enroll_cfg`, `expected_uid`, `pidns`/`tgid`, `nonce_path`, 64-bit `BPF_CMPXCHG` on `enroll_cfg->enrolled`, exact 64-bit `group_leader->start_boottime` in `target_pids`, `MCP_EVENT_ENROLLED`), `tp_btf/sched_process_fork` direct child lifetime enrollment (skipping `CLONE_THREAD`), and `signal->live.counter > 0` idempotent exit retirement.
+- [`src/mcp_behave/ebpf/barrier.c`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/barrier.c): Two-stage pre-exec barrier (`pid.fifo` -> `go.fifo` -> `openat(enroll_path)` -> `ack.fifo` `'1'` -> `execvp`).
+- [`src/mcp_behave/ebpf/collector.c`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/collector.c): Reads 128-bit enrollment nonce path from `stdin` (zero CLI/env exposure), enforces matching `pid`/`time`/`user` namespaces, allowlists 7 BPF programs + 8 maps, separates `MCP_EVENT_ENROLLED` control events from behavioral events, and emits `record_type: "collector_closure"` with `session_id`, `generation_id`, `enrolled`, `producer_quiesced`, `drain_ok`, `stats_ok`, and `native_*` counters.
+- [`src/mcp_behave/ebpf/wrap_monitor.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/wrap_monitor.py): Orchestrates two-stage barrier + `MCP_EVENT_ENROLLED` acknowledgment before `ack.fifo` release, forces `max_recoveries = 0`, enforces strict `collector_closure` + non-`bool` int validation + `stdout_eof` & `stderr_eof` conservation, and emits `record_type: "reconciled_collector_closure"`.
+- [`src/mcp_behave/probe.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/probe.py) & [`src/mcp_behave/wrap.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/wrap.py): Fail closed (`return 2` / `RuntimeError`) before target execution for `audit --tracer ebpf` and `wrap --enforce --tracer ebpf`.
+- [`tests/test_ebpf_design_a_invariants.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/tests/test_ebpf_design_a_invariants.py) & [`tests/ebpf_m7_identity_validation.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/tests/ebpf_m7_identity_validation.py): Executable Design A behavioral & real-kernel invariant tests.
 
 ## 2. Reproduction & External Gate Commands
 

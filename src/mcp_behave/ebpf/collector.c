@@ -68,8 +68,7 @@ static int validate_bpf_object_allowlist(struct bpf_object *obj) {
     };
     static const char *const allowed_maps[] = {
         "target_pids",
-        "pidns_cfg",
-        "target_ns_pids",
+        "enroll_cfg",
         "events",
         "stats",
         "openat_scratch",
@@ -159,9 +158,11 @@ static int g_sig_efd = -1;
 static FILE *g_out = NULL;
 static unsigned long long g_events_received = 0;
 static unsigned long long g_events_delivered = 0;
+static unsigned long long g_control_events_delivered = 0;
 static unsigned long long g_invalid_records = 0;
 static unsigned long long g_write_errors = 0;
 static unsigned long long g_generation_id = 1;
+static char g_session_id[128] = "unknown";
 
 static void handle_sig(int sig) {
     (void)sig;
@@ -206,13 +207,14 @@ static void write_json_escaped(FILE *f, const char *s, size_t max_len) {
 
 static const char *event_type_str(unsigned int t) {
     switch (t) {
-    case MCP_EVENT_EXEC:    return "process_exec";
-    case MCP_EVENT_FORK:    return "process_fork";
-    case MCP_EVENT_OPEN:    return "file_open";
-    case MCP_EVENT_CONNECT: return "network_connect";
-    case MCP_EVENT_UNIX:    return "unix_socket_connect";
-    case MCP_EVENT_EXIT:    return "process_exit";
-    default:                return "unknown";
+    case MCP_EVENT_EXEC:     return "process_exec";
+    case MCP_EVENT_FORK:     return "process_fork";
+    case MCP_EVENT_OPEN:     return "file_open";
+    case MCP_EVENT_CONNECT:  return "network_connect";
+    case MCP_EVENT_UNIX:     return "unix_socket_connect";
+    case MCP_EVENT_EXIT:     return "process_exit";
+    case MCP_EVENT_ENROLLED: return "enrolled";
+    default:                 return "unknown";
     }
 }
 
@@ -228,7 +230,10 @@ static int handle_event(void *ctx, void *data, size_t data_sz) {
         return 0;
     }
 
-    g_events_received++;
+    bool is_control = (e->type == MCP_EVENT_ENROLLED);
+    if (!is_control) {
+        g_events_received++;
+    }
     FILE *out = g_out ? g_out : stdout;
 
     char ip_buf[INET6_ADDRSTRLEN] = {0};
@@ -254,6 +259,11 @@ static int handle_event(void *ctx, void *data, size_t data_sz) {
     if (ferror(out)) {
         g_write_errors++;
         clearerr(out);
+    } else if (is_control) {
+        g_control_events_delivered++;
+        if (fflush(out) != 0) {
+            g_write_errors++;
+        }
     } else {
         g_events_delivered++;
     }
@@ -287,36 +297,52 @@ static int read_percpu_stats(int stats_fd, unsigned long long out_stats[MCP_STAT
     return rc;
 }
 
-static int read_proc_starttime_ticks(unsigned int pid, unsigned long long *out_ticks) {
-    char stat_path[64];
-    snprintf(stat_path, sizeof(stat_path), "/proc/%u/stat", pid);
-    int fd = open(stat_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return -1;
-    char buf[1024];
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
-    close(fd);
-    if (n <= 0) return -1;
-    buf[n] = '\0';
-    char *rp = strrchr(buf, ')');
-    if (!rp || rp[1] != ' ') return -1;
-    char *p = rp + 2;
-    /* field 3 is index 0; field 22 (starttime) is index 19 */
-    int field = 0;
-    while (*p && field < 19) {
-        if (*p == ' ') field++;
-        p++;
+static int read_enroll_nonce_from_stdin(char out_path[ENROLL_PATH_LEN]) {
+    memset(out_path, 0, ENROLL_PATH_LEN);
+    size_t pos = 0;
+    while (pos + 1 < ENROLL_PATH_LEN) {
+        char ch = 0;
+        ssize_t r = read(STDIN_FILENO, &ch, 1);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (r == 0 || ch == '\n') break;
+        if (ch != '\r') out_path[pos++] = ch;
     }
-    if (field != 19 || !*p) return -1;
-    errno = 0;
-    char *endp = NULL;
-    unsigned long long ticks = strtoull(p, &endp, 10);
-    if (errno != 0 || endp == p) return -1;
-    *out_ticks = ticks;
+    close(STDIN_FILENO);
+    out_path[pos] = '\0';
+    if (pos != 45 || strncmp(out_path, "/mcpb_enroll_", 13) != 0) {
+        memset(out_path, 0, ENROLL_PATH_LEN);
+        return -1;
+    }
+    for (size_t i = 13; i < 45; i++) {
+        char c = out_path[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            memset(out_path, 0, ENROLL_PATH_LEN);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int check_matching_ns(unsigned int pid, const char *ns_name, struct stat *self_st_out) {
+    char self_p[64], tgt_p[64];
+    snprintf(self_p, sizeof(self_p), "/proc/self/ns/%s", ns_name);
+    snprintf(tgt_p, sizeof(tgt_p), "/proc/%u/ns/%s", pid, ns_name);
+    struct stat s_st, t_st;
+    if (stat(self_p, &s_st) != 0 || stat(tgt_p, &t_st) != 0) {
+        return -1;
+    }
+    if (s_st.st_dev != t_st.st_dev || s_st.st_ino != t_st.st_ino) {
+        return -1;
+    }
+    if (self_st_out) *self_st_out = s_st;
     return 0;
 }
 
 static void usage(const char *prog) {
-    fprintf(stderr, "Usage: %s --bpf-obj <path> --pid <tgid[,tgid...]> [--target-starttime <t[,t...]>] [--out <jsonl_path>] [--generation-id <id>]\n", prog);
+    fprintf(stderr, "Usage: %s --bpf-obj <path> --pid <tgid> [--out -] [--generation-id <id>] [--session-id <sid>]\n", prog);
 }
 
 int main(int argc, char **argv) {
@@ -336,8 +362,6 @@ int main(int argc, char **argv) {
     const char *out_path = NULL;
     unsigned int target_pids[MAX_INIT_PIDS];
     int num_target_pids = 0;
-    unsigned long long expected_starttimes[MAX_INIT_PIDS] = {0};
-    int num_expected_starttimes = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--bpf-obj") == 0 && i + 1 < argc) {
@@ -362,24 +386,6 @@ int main(int argc, char **argv) {
             free(dup);
         } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
             out_path = argv[++i];
-        } else if (strcmp(argv[i], "--target-starttime") == 0 && i + 1 < argc) {
-            const char *arg = argv[++i];
-            char *dup = strdup(arg);
-            if (!dup) return 2;
-            char *tok = strtok(dup, ",");
-            while (tok && num_expected_starttimes < MAX_INIT_PIDS) {
-                errno = 0;
-                char *endptr = NULL;
-                unsigned long long st = strtoull(tok, &endptr, 10);
-                if (errno != 0 || endptr == tok || *endptr != '\0' || st == 0) {
-                    fprintf(stderr, "Invalid --target-starttime: %s\n", tok);
-                    free(dup);
-                    return 2;
-                }
-                expected_starttimes[num_expected_starttimes++] = st;
-                tok = strtok(NULL, ",");
-            }
-            free(dup);
         } else if (strcmp(argv[i], "--generation-id") == 0 && i + 1 < argc) {
             errno = 0;
             char *endp = NULL;
@@ -389,19 +395,16 @@ int main(int argc, char **argv) {
                 return 2;
             }
             g_generation_id = gid;
+        } else if (strcmp(argv[i], "--session-id") == 0 && i + 1 < argc) {
+            snprintf(g_session_id, sizeof(g_session_id), "%s", argv[++i]);
         } else {
             usage(argv[0]);
             return 2;
         }
     }
 
-    if (num_target_pids == 0) {
-        usage(argv[0]);
-        return 2;
-    }
-    if (num_expected_starttimes > 0 && num_expected_starttimes != num_target_pids) {
-        fprintf(stderr, "ERROR: --target-starttime count (%d) must match --pid count (%d)\n",
-                num_expected_starttimes, num_target_pids);
+    if (num_target_pids != 1) {
+        fprintf(stderr, "ERROR: exactly one --pid target is required for barrier enrollment\n");
         return 2;
     }
 
@@ -418,6 +421,12 @@ int main(int argc, char **argv) {
         }
     } else if (!bpf_obj_path) {
         usage(argv[0]);
+        return 2;
+    }
+
+    char enroll_nonce_path[ENROLL_PATH_LEN];
+    if (read_enroll_nonce_from_stdin(enroll_nonce_path) != 0) {
+        fprintf(stderr, "ERROR: invalid or missing enrollment nonce on stdin\n");
         return 2;
     }
 
@@ -585,129 +594,54 @@ int main(int argc, char **argv) {
     unsigned long long t_attach1 = mono_ns();
 
     int pids_fd = bpf_object__find_map_fd_by_name(obj, "target_pids");
-    int ns_pids_fd = bpf_object__find_map_fd_by_name(obj, "target_ns_pids");
-    int pidns_cfg_fd = bpf_object__find_map_fd_by_name(obj, "pidns_cfg");
+    int enroll_cfg_fd = bpf_object__find_map_fd_by_name(obj, "enroll_cfg");
     int events_fd = bpf_object__find_map_fd_by_name(obj, "events");
     int stats_fd = bpf_object__find_map_fd_by_name(obj, "stats");
-    if (pids_fd < 0 || events_fd < 0 || stats_fd < 0) {
-        fprintf(stderr, "ERROR: missing expected BPF maps (target_pids/events/stats)\n");
+    if (pids_fd < 0 || enroll_cfg_fd < 0 || events_fd < 0 || stats_fd < 0) {
+        fprintf(stderr, "ERROR: missing expected BPF maps (target_pids/enroll_cfg/events/stats)\n");
         err = -ENOENT;
         goto cleanup;
     }
 
-    /* Authoritative PID namespace registration:
-     * Verify all target PIDs share the collector's PID namespace (reject nested/foreign namespaces).
-     * Only seed target_pids directly when in init_pid_ns (inode 0xEFFFFFFC); in non-init PID
-     * namespaces, seed target_ns_pids + pidns_cfg so container-local PIDs never collide with host TGIDs. */
-    struct stat self_ns;
-    if (stat("/proc/self/ns/pid", &self_ns) != 0) {
-        err = -errno;
-        fprintf(stderr, "ERROR: failed to stat /proc/self/ns/pid: %s\n", strerror(-err));
+    /* Verify target shares collector's PID, time, and user namespaces (reject unsupported namespaces) */
+    struct stat self_pid_ns;
+    if (check_matching_ns(target_pid, "pid", &self_pid_ns) != 0) {
+        fprintf(stderr, "ERROR: unsupported nested/foreign PID namespace for target_pid %u\n", target_pid);
+        err = -EINVAL;
         goto cleanup;
     }
-    for (int k = 0; k < num_target_pids; k++) {
-        char ns_path[64];
-        snprintf(ns_path, sizeof(ns_path), "/proc/%u/ns/pid", target_pids[k]);
-        struct stat tgt_ns;
-        if (stat(ns_path, &tgt_ns) != 0) {
-            err = -errno;
-            fprintf(stderr, "ERROR: failed to stat %s: %s\n", ns_path, strerror(-err));
-            goto cleanup;
-        }
-        if (tgt_ns.st_dev != self_ns.st_dev || tgt_ns.st_ino != self_ns.st_ino) {
-            fprintf(stderr, "ERROR: unsupported nested/foreign PID namespace for target_pid %u\n", target_pids[k]);
-            err = -EINVAL;
-            goto cleanup;
-        }
+    if (check_matching_ns(target_pid, "time", NULL) != 0) {
+        fprintf(stderr, "ERROR: unsupported foreign time namespace for target_pid %u\n", target_pid);
+        err = -EINVAL;
+        goto cleanup;
+    }
+    if (check_matching_ns(target_pid, "user", NULL) != 0) {
+        fprintf(stderr, "ERROR: unsupported foreign user namespace for target_pid %u\n", target_pid);
+        err = -EINVAL;
+        goto cleanup;
     }
 
     const unsigned long long PROC_PID_INIT_INO = 0xEFFFFFFCULL;
-    long clk_tck = sysconf(_SC_CLK_TCK);
-    if (clk_tck <= 0) clk_tck = 100;
-    unsigned long long tick_ns = 1000000000ULL / (unsigned long long)clk_tck;
+    bool in_init_pidns = ((unsigned long long)self_pid_ns.st_ino == PROC_PID_INIT_INO);
+    struct enroll_config ecfg = {0};
+    ecfg.pidns_dev = (unsigned long long)self_pid_ns.st_dev;
+    ecfg.pidns_ino = (unsigned long long)self_pid_ns.st_ino;
+    ecfg.expected_tgid = target_pid;
+    ecfg.expected_uid = (unsigned int)caller_uid;
+    ecfg.pidns_enabled = in_init_pidns ? 0 : 1;
+    ecfg.enrolled = 0;
+    ecfg.nonce_len = (unsigned char)strlen(enroll_nonce_path);
+    memcpy(ecfg.nonce_path, enroll_nonce_path, ecfg.nonce_len + 1);
+    memset(enroll_nonce_path, 0, sizeof(enroll_nonce_path));
 
-    unsigned long long target_start_ticks[MAX_INIT_PIDS] = {0};
-    for (int k = 0; k < num_target_pids; k++) {
-        if (read_proc_starttime_ticks(target_pids[k], &target_start_ticks[k]) != 0) {
-            fprintf(stderr, "ERROR: failed to read starttime for target_pid %u\n", target_pids[k]);
-            err = -ESRCH;
-            goto cleanup;
-        }
-        if (num_expected_starttimes > 0 && target_start_ticks[k] != expected_starttimes[k]) {
-            fprintf(stderr, "ERROR: target_pid %u starttime mismatch (expected %llu, got %llu; PID reuse)\n",
-                    target_pids[k], expected_starttimes[k], target_start_ticks[k]);
-            err = -ESRCH;
-            goto cleanup;
-        }
+    unsigned int zero_key = 0;
+    if (bpf_map_update_elem(enroll_cfg_fd, &zero_key, &ecfg, BPF_ANY) != 0) {
+        err = -errno;
+        memset(&ecfg, 0, sizeof(ecfg));
+        fprintf(stderr, "ERROR: failed to configure enroll_cfg: %s\n", strerror(-err));
+        goto cleanup;
     }
-
-    bool in_init_pidns = ((unsigned long long)self_ns.st_ino == PROC_PID_INIT_INO);
-    if (pidns_cfg_fd >= 0) {
-        struct {
-            unsigned long long dev;
-            unsigned long long ino;
-            unsigned long long tick_ns;
-            unsigned char enabled;
-            unsigned char _pad[7];
-        } cfg = {
-            .dev = (unsigned long long)self_ns.st_dev,
-            .ino = (unsigned long long)self_ns.st_ino,
-            .tick_ns = tick_ns,
-            .enabled = in_init_pidns ? 0 : 1,
-        };
-        unsigned int zero = 0;
-        if (bpf_map_update_elem(pidns_cfg_fd, &zero, &cfg, BPF_ANY) != 0) {
-            err = -errno;
-            fprintf(stderr, "ERROR: failed to configure pidns_cfg: %s\n", strerror(-err));
-            goto cleanup;
-        }
-    }
-
-    if (in_init_pidns) {
-        for (int k = 0; k < num_target_pids; k++) {
-            unsigned long long val = target_start_ticks[k];
-            if (bpf_map_update_elem(pids_fd, &target_pids[k], &val, BPF_ANY) != 0) {
-                err = -errno;
-                fprintf(stderr, "ERROR: failed to register target_pid %u: %s\n", target_pids[k], strerror(-err));
-                goto cleanup;
-            }
-        }
-    } else {
-        if (pidns_cfg_fd < 0 || ns_pids_fd < 0) {
-            fprintf(stderr, "ERROR: pidns maps unavailable in non-init PID namespace\n");
-            err = -ENOENT;
-            goto cleanup;
-        }
-        for (int k = 0; k < num_target_pids; k++) {
-            unsigned long long val = target_start_ticks[k];
-            if (bpf_map_update_elem(ns_pids_fd, &target_pids[k], &val, BPF_ANY) != 0) {
-                err = -errno;
-                fprintf(stderr, "ERROR: failed to register target_ns_pid %u: %s\n", target_pids[k], strerror(-err));
-                goto cleanup;
-            }
-        }
-    }
-
-    /* Post-registration lifetime re-verification: detect PID exit or reuse during map update */
-    for (int k = 0; k < num_target_pids; k++) {
-        unsigned long long post_ticks = 0;
-        char proc_path[64];
-        snprintf(proc_path, sizeof(proc_path), "/proc/%u", target_pids[k]);
-        struct stat pst;
-        if (stat(proc_path, &pst) != 0 || !S_ISDIR(pst.st_mode) ||
-            (caller_uid != 0 && pst.st_uid != caller_uid) ||
-            read_proc_starttime_ticks(target_pids[k], &post_ticks) != 0 ||
-            post_ticks != target_start_ticks[k]) {
-            if (in_init_pidns) {
-                bpf_map_delete_elem(pids_fd, &target_pids[k]);
-            } else {
-                bpf_map_delete_elem(ns_pids_fd, &target_pids[k]);
-            }
-            fprintf(stderr, "ERROR: target_pid %u identity changed or exited during registration\n", target_pids[k]);
-            err = -ESRCH;
-            goto cleanup;
-        }
-    }
+    memset(&ecfg, 0, sizeof(ecfg));
 
     struct ring_buffer *rb = ring_buffer__new(events_fd, handle_event, NULL, NULL);
     if (!rb) {
@@ -796,6 +730,10 @@ int main(int argc, char **argv) {
 
     unsigned long long final_stats[MCP_STAT_MAX];
     bool stats_ok = (read_percpu_stats(stats_fd, final_stats) == 0);
+    struct enroll_config final_ecfg = {0};
+    unsigned int zero_q = 0;
+    bool enrolled_final = (bpf_map_lookup_elem(enroll_cfg_fd, &zero_q, &final_ecfg) == 0 && final_ecfg.enrolled == 1);
+    memset(&final_ecfg, 0, sizeof(final_ecfg));
     unsigned long long t_stats1 = mono_ns();
 
     ring_buffer__free(rb);
@@ -804,20 +742,27 @@ int main(int argc, char **argv) {
     unsigned long long t_clean1 = mono_ns();
 
     fprintf(stderr,
-            "{\"shutdown\":true,\"generation_id\":%llu,\"events_received\":%llu,\"events_delivered\":%llu,"
-            "\"ringbuf_drops\":%llu,\"map_insert_fails\":%llu,\"inflight_drops\":%llu,"
-            "\"invalid_records\":%llu,\"write_errors\":%llu,\"stats_ok\":%s,\"drain_ok\":%s,"
+            "{\"record_type\":\"collector_closure\",\"schema_version\":1,\"session_id\":");
+    write_json_escaped(stderr, g_session_id, sizeof(g_session_id));
+    fprintf(stderr,
+            ",\"generation_id\":%llu,\"phase\":\"closed\",\"enrolled\":%s,\"producer_quiesced\":true,"
+            "\"drain_ok\":%s,\"stats_ok\":%s,\"native_events_received\":%llu,\"native_events_delivered\":%llu,"
+            "\"native_control_events_delivered\":%llu,\"native_ringbuf_drops\":%llu,"
+            "\"native_map_insert_fails\":%llu,\"native_inflight_drops\":%llu,"
+            "\"native_invalid_records\":%llu,\"native_write_errors\":%llu,\"collector_error\":null,"
             "\"timings_us\":{\"open_us\":%llu,\"load_us\":%llu,\"attach_us\":%llu,\"reg_rb_us\":%llu,\"poll_us\":%llu,\"drain_us\":%llu,\"stats_us\":%llu,\"cleanup_us\":%llu}}\n",
             g_generation_id,
+            enrolled_final ? "true" : "false",
+            drain_ok ? "true" : "false",
+            stats_ok ? "true" : "false",
             g_events_received,
             g_events_delivered,
+            g_control_events_delivered,
             final_stats[MCP_STAT_RINGBUF_DROPS],
             final_stats[MCP_STAT_MAP_INSERT_FAILS],
             final_stats[MCP_STAT_INFLIGHT_DROPS],
             g_invalid_records,
             g_write_errors,
-            stats_ok ? "true" : "false",
-            drain_ok ? "true" : "false",
             (t_open1 - t_main0) / 1000ULL,
             (t_load1 - t_open1) / 1000ULL,
             (t_attach1 - t_load1) / 1000ULL,

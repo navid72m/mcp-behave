@@ -2,11 +2,12 @@
 
 > **Experimental Status:** The eBPF backend is **opt-in and experimental**. It has been qualified on Linux `aarch64` (kernel 7.0.14 with BTF). Native `x86_64` Linux is **NOT YET TESTED**. The default backend (`--tracer auto`) remains libc interposition (`LD_PRELOAD` / `DYLD_INSERT_LIBRARIES`).
 
-## 1. What eBPF Monitoring Provides & How It Differs from `LD_PRELOAD`
+## 1. What eBPF Monitoring Provides & Scope Boundary
 
-- **Kernel-level tracepoints:** Observes `sched_process_fork`, `sched_process_exit`, `sched_process_exec`, `sys_enter_openat`/`sys_exit_openat`, and `sys_enter_connect`/`sys_exit_connect` from Linux kernel space.
+- **Scope:** Experimental eBPF is **wrap-only monitoring** (`mcp-behave wrap --tracer ebpf`) for newly spawned trusted Linux workloads. `audit --tracer ebpf`, `wrap --enforce --tracer ebpf`, arbitrary running-process attachment, foreign PID/time/user namespaces, and automatic collector recovery (`max_recoveries = 0`) are **explicitly unsupported and fail closed**.
+- **Monitoring boundary (not 100% syscall coverage):** Observes only the allowlisted tracepoints `tp_btf/sched_process_fork`, `sched_process_exit`, `sched_process_exec`, `sys_enter_openat`/`sys_exit_openat`, and `sys_enter_connect`/`sys_exit_connect`. Other syscalls (e.g., `openat2`, `sendto`, `io_uring`, `clone3` without `sched_process_fork`) are outside the experimental monitoring boundary.
 - **Static & stripped binaries:** Unlike `LD_PRELOAD`, eBPF observes Go, Rust, static C, and non-libc binaries without symbol interposition.
-- **Per-session native collector:** Uses a dedicated `mcp-behave-ebpf-collector` (`libbpf` ring buffer -> NDJSON pipe) with a pre-`exec` barrier (`mcp-behave-ebpf-barrier`) so targets cannot execute before PID registration.
+- **Two-stage authenticated barrier (`Design A`):** Uses `mcp-behave-ebpf-collector` (`libbpf` ring buffer -> NDJSON pipe) with `mcp-behave-ebpf-barrier` (`pid.fifo` -> `go.fifo` -> `openat("/mcpb_enroll_<128bit_nonce>")` -> kernel `MCP_EVENT_ENROLLED` -> `ack.fifo`) so targets cannot execute before kernel enrollment is confirmed. Note: the barrier's `openat(AT_FDCWD, "/mcpb_enroll_<nonce>", O_RDONLY | O_CLOEXEC)` performs a real VFS path lookup in `/` (expected to fail with `ENOENT` in normal deployments; if a file exists at that path, it is opened and immediately closed).
 
 ## 2. Supported Environments & Kernel Prerequisites
 
@@ -41,18 +42,17 @@ make -C src/mcp_behave/ebpf clean all
 - `collector` drops `PR_SET_DUMPABLE=0`, sets `PR_SET_NO_NEW_PRIVS=1`, and zeros all capabilities (`capset`) immediately after attaching tracepoints.
 - Unprivileged hosts without BPF capabilities **fail closed** and never silently fall back to `LD_PRELOAD`.
 
-## 5. Usage (`audit` and `wrap`)
+## 5. Usage (`wrap` monitoring only)
 
 ```bash
-# One-shot audit with eBPF
-mcp-behave audit --tracer ebpf -- /path/to/mcp-server
-
-# Continuous runtime proxy with eBPF
+# Continuous runtime proxy monitoring with eBPF (experimental)
 mcp-behave wrap --tracer ebpf -- /path/to/mcp-server
 
 # Return to the default backend at any time
 mcp-behave wrap --tracer auto -- /path/to/mcp-server
 ```
+
+> **Note:** `mcp-behave audit --tracer ebpf` and `mcp-behave wrap --enforce --tracer ebpf` exit with code `2` before target execution. Use `--tracer auto` for `audit` and `--enforce`.
 
 ## 6. Troubleshooting Common Startup Failures
 
