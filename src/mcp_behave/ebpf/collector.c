@@ -287,8 +287,36 @@ static int read_percpu_stats(int stats_fd, unsigned long long out_stats[MCP_STAT
     return rc;
 }
 
+static int read_proc_starttime_ticks(unsigned int pid, unsigned long long *out_ticks) {
+    char stat_path[64];
+    snprintf(stat_path, sizeof(stat_path), "/proc/%u/stat", pid);
+    int fd = open(stat_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char buf[1024];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = '\0';
+    char *rp = strrchr(buf, ')');
+    if (!rp || rp[1] != ' ') return -1;
+    char *p = rp + 2;
+    /* field 3 is index 0; field 22 (starttime) is index 19 */
+    int field = 0;
+    while (*p && field < 19) {
+        if (*p == ' ') field++;
+        p++;
+    }
+    if (field != 19 || !*p) return -1;
+    errno = 0;
+    char *endp = NULL;
+    unsigned long long ticks = strtoull(p, &endp, 10);
+    if (errno != 0 || endp == p) return -1;
+    *out_ticks = ticks;
+    return 0;
+}
+
 static void usage(const char *prog) {
-    fprintf(stderr, "Usage: %s --bpf-obj <path> --pid <tgid[,tgid...]> [--out <jsonl_path>] [--generation-id <id>]\n", prog);
+    fprintf(stderr, "Usage: %s --bpf-obj <path> --pid <tgid[,tgid...]> [--target-starttime <t[,t...]>] [--out <jsonl_path>] [--generation-id <id>]\n", prog);
 }
 
 int main(int argc, char **argv) {
@@ -308,6 +336,8 @@ int main(int argc, char **argv) {
     const char *out_path = NULL;
     unsigned int target_pids[MAX_INIT_PIDS];
     int num_target_pids = 0;
+    unsigned long long expected_starttimes[MAX_INIT_PIDS] = {0};
+    int num_expected_starttimes = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--bpf-obj") == 0 && i + 1 < argc) {
@@ -332,6 +362,24 @@ int main(int argc, char **argv) {
             free(dup);
         } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
             out_path = argv[++i];
+        } else if (strcmp(argv[i], "--target-starttime") == 0 && i + 1 < argc) {
+            const char *arg = argv[++i];
+            char *dup = strdup(arg);
+            if (!dup) return 2;
+            char *tok = strtok(dup, ",");
+            while (tok && num_expected_starttimes < MAX_INIT_PIDS) {
+                errno = 0;
+                char *endptr = NULL;
+                unsigned long long st = strtoull(tok, &endptr, 10);
+                if (errno != 0 || endptr == tok || *endptr != '\0' || st == 0) {
+                    fprintf(stderr, "Invalid --target-starttime: %s\n", tok);
+                    free(dup);
+                    return 2;
+                }
+                expected_starttimes[num_expected_starttimes++] = st;
+                tok = strtok(NULL, ",");
+            }
+            free(dup);
         } else if (strcmp(argv[i], "--generation-id") == 0 && i + 1 < argc) {
             errno = 0;
             char *endp = NULL;
@@ -349,6 +397,11 @@ int main(int argc, char **argv) {
 
     if (num_target_pids == 0) {
         usage(argv[0]);
+        return 2;
+    }
+    if (num_expected_starttimes > 0 && num_expected_starttimes != num_target_pids) {
+        fprintf(stderr, "ERROR: --target-starttime count (%d) must match --pid count (%d)\n",
+                num_expected_starttimes, num_target_pids);
         return 2;
     }
 
@@ -569,10 +622,51 @@ int main(int argc, char **argv) {
     }
 
     const unsigned long long PROC_PID_INIT_INO = 0xEFFFFFFCULL;
-    if ((unsigned long long)self_ns.st_ino == PROC_PID_INIT_INO) {
-        unsigned char one = 1;
+    long clk_tck = sysconf(_SC_CLK_TCK);
+    if (clk_tck <= 0) clk_tck = 100;
+    unsigned long long tick_ns = 1000000000ULL / (unsigned long long)clk_tck;
+
+    unsigned long long target_start_ticks[MAX_INIT_PIDS] = {0};
+    for (int k = 0; k < num_target_pids; k++) {
+        if (read_proc_starttime_ticks(target_pids[k], &target_start_ticks[k]) != 0) {
+            fprintf(stderr, "ERROR: failed to read starttime for target_pid %u\n", target_pids[k]);
+            err = -ESRCH;
+            goto cleanup;
+        }
+        if (num_expected_starttimes > 0 && target_start_ticks[k] != expected_starttimes[k]) {
+            fprintf(stderr, "ERROR: target_pid %u starttime mismatch (expected %llu, got %llu; PID reuse)\n",
+                    target_pids[k], expected_starttimes[k], target_start_ticks[k]);
+            err = -ESRCH;
+            goto cleanup;
+        }
+    }
+
+    bool in_init_pidns = ((unsigned long long)self_ns.st_ino == PROC_PID_INIT_INO);
+    if (pidns_cfg_fd >= 0) {
+        struct {
+            unsigned long long dev;
+            unsigned long long ino;
+            unsigned long long tick_ns;
+            unsigned char enabled;
+            unsigned char _pad[7];
+        } cfg = {
+            .dev = (unsigned long long)self_ns.st_dev,
+            .ino = (unsigned long long)self_ns.st_ino,
+            .tick_ns = tick_ns,
+            .enabled = in_init_pidns ? 0 : 1,
+        };
+        unsigned int zero = 0;
+        if (bpf_map_update_elem(pidns_cfg_fd, &zero, &cfg, BPF_ANY) != 0) {
+            err = -errno;
+            fprintf(stderr, "ERROR: failed to configure pidns_cfg: %s\n", strerror(-err));
+            goto cleanup;
+        }
+    }
+
+    if (in_init_pidns) {
         for (int k = 0; k < num_target_pids; k++) {
-            if (bpf_map_update_elem(pids_fd, &target_pids[k], &one, BPF_ANY) != 0) {
+            unsigned long long val = target_start_ticks[k];
+            if (bpf_map_update_elem(pids_fd, &target_pids[k], &val, BPF_ANY) != 0) {
                 err = -errno;
                 fprintf(stderr, "ERROR: failed to register target_pid %u: %s\n", target_pids[k], strerror(-err));
                 goto cleanup;
@@ -584,29 +678,34 @@ int main(int argc, char **argv) {
             err = -ENOENT;
             goto cleanup;
         }
-        struct {
-            unsigned long long dev;
-            unsigned long long ino;
-            unsigned char enabled;
-            unsigned char _pad[7];
-        } cfg = {
-            .dev = (unsigned long long)self_ns.st_dev,
-            .ino = (unsigned long long)self_ns.st_ino,
-            .enabled = 1,
-        };
-        unsigned int zero = 0;
-        if (bpf_map_update_elem(pidns_cfg_fd, &zero, &cfg, BPF_ANY) != 0) {
-            err = -errno;
-            fprintf(stderr, "ERROR: failed to configure pidns_cfg: %s\n", strerror(-err));
-            goto cleanup;
-        }
-        unsigned char one_ns = 1;
         for (int k = 0; k < num_target_pids; k++) {
-            if (bpf_map_update_elem(ns_pids_fd, &target_pids[k], &one_ns, BPF_ANY) != 0) {
+            unsigned long long val = target_start_ticks[k];
+            if (bpf_map_update_elem(ns_pids_fd, &target_pids[k], &val, BPF_ANY) != 0) {
                 err = -errno;
                 fprintf(stderr, "ERROR: failed to register target_ns_pid %u: %s\n", target_pids[k], strerror(-err));
                 goto cleanup;
             }
+        }
+    }
+
+    /* Post-registration lifetime re-verification: detect PID exit or reuse during map update */
+    for (int k = 0; k < num_target_pids; k++) {
+        unsigned long long post_ticks = 0;
+        char proc_path[64];
+        snprintf(proc_path, sizeof(proc_path), "/proc/%u", target_pids[k]);
+        struct stat pst;
+        if (stat(proc_path, &pst) != 0 || !S_ISDIR(pst.st_mode) ||
+            (caller_uid != 0 && pst.st_uid != caller_uid) ||
+            read_proc_starttime_ticks(target_pids[k], &post_ticks) != 0 ||
+            post_ticks != target_start_ticks[k]) {
+            if (in_init_pidns) {
+                bpf_map_delete_elem(pids_fd, &target_pids[k]);
+            } else {
+                bpf_map_delete_elem(ns_pids_fd, &target_pids[k]);
+            }
+            fprintf(stderr, "ERROR: target_pid %u identity changed or exited during registration\n", target_pids[k]);
+            err = -ESRCH;
+            goto cleanup;
         }
     }
 

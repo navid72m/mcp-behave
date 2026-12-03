@@ -250,6 +250,8 @@ class EbpfWrapMonitor:
         self._generation_id: int = 0
         self._gen_events_delivered: int = 0
         self._gen_count_matched: bool = True
+        self._gen_shutdown_msg: Optional[dict[str, Any]] = None
+        self._gen_shutdown_seen: bool = False
         self._lifecycle_lock = asyncio.Lock()
 
         self._sync_dir: Optional[str] = None
@@ -303,16 +305,53 @@ class EbpfWrapMonitor:
             )
         return [barrier_bin, self._pid_fifo, self._go_fifo, "--", *server_cmd]
 
-    async def _spawn_collector(self, pids: list[int]) -> None:
+    async def _reap_proc(self, proc: asyncio.subprocess.Process) -> Optional[int]:
+        """Terminate and reap a collector subprocess within a bounded timeout."""
+        if proc.returncode is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except Exception:
+                    pass
+        else:
+            try:
+                await proc.wait()
+            except Exception:
+                pass
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    transport = getattr(stream, "_transport", None)
+                    if transport is not None:
+                        transport.close()
+                except Exception:
+                    pass
+        return proc.returncode
+
+    async def _spawn_collector(self, pids: list[int], starttimes: Optional[list[int]] = None) -> None:
         assert self._collector_bin and self._bpf_obj
         self._generation_id += 1
         gen_id = self._generation_id
         self._gen_events_delivered = 0
+        self._gen_shutdown_msg = None
+        self._gen_shutdown_seen = False
         pid_arg = ",".join(str(p) for p in pids)
         cmd = [self._collector_bin]
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             cmd.extend(["--bpf-obj", self._bpf_obj])
         cmd.extend(["--pid", pid_arg, "--out", "-", "--generation-id", str(gen_id)])
+        if starttimes and len(starttimes) == len(pids):
+            cmd.extend(["--target-starttime", ",".join(str(s) for s in starttimes)])
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.DEVNULL,
@@ -320,42 +359,47 @@ class EbpfWrapMonitor:
             stderr=asyncio.subprocess.PIPE,
             limit=1024 * 1024,
         )
+        # Register lifecycle ownership immediately after subprocess creation
+        self._proc = proc
         assert proc.stderr is not None
         ready = False
         err_lines: list[str] = []
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            rem = max(0.05, deadline - time.monotonic())
-            try:
-                raw_line = await asyncio.wait_for(proc.stderr.readline(), timeout=rem)
-            except asyncio.TimeoutError:
-                break
-            if not raw_line:
-                break
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            err_lines.append(line)
-            if line.startswith("{"):
+        try:
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if self._stopping:
+                    break
+                rem = max(0.05, deadline - time.monotonic())
                 try:
-                    msg = json.loads(line)
-                    if msg.get("ready") is True and msg.get("pid") == pids[0]:
-                        ready = True
-                        break
-                except json.JSONDecodeError:
-                    pass
-
-        if not ready or self._stopping:
-            if proc.returncode is None:
-                proc.terminate()
-                try:
-                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                    raw_line = await asyncio.wait_for(proc.stderr.readline(), timeout=rem)
                 except asyncio.TimeoutError:
-                    proc.kill()
-                    await proc.wait()
-            if self._stopping:
-                raise RuntimeError("eBPF monitor stopping during collector readiness")
-            raise RuntimeError(f"eBPF collector failed readiness: {' | '.join(err_lines)}")
+                    break
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                err_lines.append(line)
+                if line.startswith("{"):
+                    try:
+                        msg = json.loads(line)
+                        if msg.get("ready") is True and msg.get("pid") == pids[0]:
+                            ready = True
+                            break
+                    except json.JSONDecodeError:
+                        pass
 
-        self._proc = proc
+            if not ready or self._stopping:
+                await self._reap_proc(proc)
+                if self._proc is proc:
+                    self._proc = None
+                if self._stopping:
+                    raise RuntimeError("eBPF monitor stopping during collector readiness")
+                raise RuntimeError(f"eBPF collector failed readiness: {' | '.join(err_lines)}")
+        except BaseException:
+            await self._reap_proc(proc)
+            if self._proc is proc:
+                self._proc = None
+            raise
+
         self._reader_task = asyncio.create_task(self._consume_stdout(proc))
         self._stderr_task = asyncio.create_task(self._consume_stderr(proc, gen_id))
 
@@ -419,7 +463,8 @@ class EbpfWrapMonitor:
             raise RuntimeError(f"eBPF target PID {target_pid} identity unavailable before registration")
 
         try:
-            await self._spawn_collector([target_pid])
+            st_list = [self._target_identity[0]] if self._target_identity is not None else None
+            await self._spawn_collector([target_pid], starttimes=st_list)
         except Exception:
             self.state = STATE_FAILED
             raise
@@ -503,6 +548,12 @@ class EbpfWrapMonitor:
                         self.invalid_records += 1
                         continue
                     if msg.get("shutdown") is True:
+                        if self._gen_shutdown_seen:
+                            # Duplicate shutdown record is invalid/contradictory
+                            self.shutdown_reconciled = False
+                            self._gen_count_matched = False
+                            continue
+                        self._gen_shutdown_seen = True
                         req_ints = (
                             "events_received",
                             "events_delivered",
@@ -518,18 +569,7 @@ class EbpfWrapMonitor:
                             and msg.get("drain_ok") is True
                             and all(self._is_valid_nonneg_int(msg.get(k)) for k in req_ints)
                         ):
-                            self.stats_ok = True
-                            self.drain_ok = True
-                            self.events_received += msg["events_received"]
-                            self.ringbuf_drops += msg["ringbuf_drops"]
-                            self.map_insert_fails += msg["map_insert_fails"]
-                            self.inflight_drops += msg["inflight_drops"]
-                            self.invalid_records += msg["invalid_records"]
-                            self.write_errors += msg["write_errors"]
-                            if msg["events_delivered"] != self._gen_events_delivered or msg["events_received"] != msg["events_delivered"] + msg["write_errors"]:
-                                self._gen_count_matched = False
-                            else:
-                                self.shutdown_reconciled = True
+                            self._gen_shutdown_msg = msg
                         else:
                             self.shutdown_reconciled = False
                             self._gen_count_matched = False
@@ -537,6 +577,29 @@ class EbpfWrapMonitor:
             raise
         except Exception:
             self.shutdown_reconciled = False
+
+    def _reconcile_generation_shutdown(self) -> None:
+        """Reconcile validated stderr shutdown stats against fully drained stdout deliveries."""
+        msg = self._gen_shutdown_msg
+        if msg is None:
+            self.shutdown_reconciled = False
+            return
+        self.stats_ok = True
+        self.drain_ok = True
+        self.events_received += msg["events_received"]
+        self.ringbuf_drops += msg["ringbuf_drops"]
+        self.map_insert_fails += msg["map_insert_fails"]
+        self.inflight_drops += msg["inflight_drops"]
+        self.invalid_records += msg["invalid_records"]
+        self.write_errors += msg["write_errors"]
+        if (
+            msg["events_delivered"] != self._gen_events_delivered
+            or msg["events_received"] != msg["events_delivered"] + msg["write_errors"]
+        ):
+            self._gen_count_matched = False
+            self.shutdown_reconciled = False
+        else:
+            self.shutdown_reconciled = True
 
     async def _handle_runtime_crash(self, proc: asyncio.subprocess.Process) -> None:
         async with self._lifecycle_lock:
@@ -633,6 +696,7 @@ class EbpfWrapMonitor:
             self._reader_task = None
             self._stderr_task = None
 
+            self._reconcile_generation_shutdown()
             self._cleanup_sync_files()
 
             if self.state != STATE_FAILED:

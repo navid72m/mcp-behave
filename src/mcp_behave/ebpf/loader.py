@@ -259,7 +259,18 @@ def decode_mcp_event(raw_bytes: bytes) -> BehavioralEvent | None:
 
 
 def find_ebpf_artifacts() -> tuple[str | None, str | None]:
-    """Locate the compiled experimental eBPF collector binary and BPF object."""
+    """Locate the compiled experimental eBPF collector binary and BPF object.
+
+    Prefers administrator-managed system paths (/usr/local/libexec/mcp-behave +
+    /etc/mcp-behave/ebpf) when present, falling back to package build/ for
+    isolated root/dev-container environments.
+    """
+    sys_bpf_obj = "/etc/mcp-behave/ebpf/mcp_behave.bpf.o"
+    for libexec_dir in ("/usr/local/libexec/mcp-behave", "/usr/libexec/mcp-behave"):
+        sys_col = os.path.join(libexec_dir, "mcp-behave-ebpf-collector")
+        if os.path.isfile(sys_col) and os.access(sys_col, os.X_OK) and os.path.isfile(sys_bpf_obj):
+            return sys_col, sys_bpf_obj
+
     base_dir = os.path.dirname(os.path.abspath(__file__))
     build_dir = os.path.join(base_dir, "build")
     collector = os.path.join(build_dir, "mcp-behave-ebpf-collector")
@@ -291,6 +302,8 @@ class EbpfCollector:
         self._target_pid: int | None = None
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
+        self._raw_lines: list[str] = []
+        self._stdout_thread: threading.Thread | None = None
         self.health: dict[str, Any] = {
             "ready": False,
             "collector_rc": None,
@@ -329,15 +342,25 @@ class EbpfCollector:
             open(self.raw_jsonl_path, "w", encoding="utf-8").close()
 
         self._target_pid = target_pid
+        self._raw_lines = []
         t_spawn0 = time.monotonic_ns()
         cmd = [collector_bin]
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             cmd.extend(["--bpf-obj", bpf_obj])
-        cmd.extend(["--pid", str(target_pid), "--out", self.raw_jsonl_path, "--generation-id", "1"])
+        cmd.extend(["--pid", str(target_pid), "--out", "-", "--generation-id", "1"])
+        try:
+            with open(f"/proc/{target_pid}/stat", encoding="utf-8") as sf:
+                stat_line = sf.read()
+            rp = stat_line.rfind(")")
+            if rp >= 0:
+                st_ticks = int(stat_line[rp + 2 :].split()[19])
+                cmd.extend(["--target-starttime", str(st_ticks)])
+        except Exception:
+            pass
         self._proc = subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
@@ -359,7 +382,7 @@ class EbpfCollector:
             if line.startswith("{"):
                 try:
                     msg = json.loads(line)
-                    if msg.get("ready") is True:
+                    if msg.get("ready") is True and msg.get("pid") == target_pid:
                         ready = True
                         break
                 except json.JSONDecodeError:
@@ -377,8 +400,32 @@ class EbpfCollector:
                         stderr_lines.append(rest.strip())
                 except subprocess.TimeoutExpired:
                     self._proc.kill()
+                    self._proc.communicate(timeout=2)
+            for strm in (self._proc.stdout, self._proc.stderr):
+                if strm is not None:
+                    try:
+                        strm.close()
+                    except Exception:
+                        pass
+            self._proc = None
+            if self._owns_raw_file and self.raw_jsonl_path and os.path.exists(self.raw_jsonl_path):
+                try:
+                    os.unlink(self.raw_jsonl_path)
+                except OSError:
+                    pass
             detail = " | ".join(stderr_lines) or f"exit code {rc}"
             raise RuntimeError(f"eBPF collector failed to become ready: {detail}")
+
+        def _drain_stdout() -> None:
+            assert self._proc is not None and self._proc.stdout is not None
+            try:
+                for raw in self._proc.stdout:
+                    self._raw_lines.append(raw)
+            except Exception:
+                pass
+
+        self._stdout_thread = threading.Thread(target=_drain_stdout, daemon=True)
+        self._stdout_thread.start()
 
         self._running = True
         self.health["ready"] = True
@@ -396,10 +443,20 @@ class EbpfCollector:
 
     def _parse_raw_jsonl(self) -> list[BehavioralEvent]:
         parsed: list[BehavioralEvent] = []
-        if not self.raw_jsonl_path or not os.path.exists(self.raw_jsonl_path):
+        if self._raw_lines:
+            lines_iter = self._raw_lines
+            if self.raw_jsonl_path and not self._owns_raw_file:
+                try:
+                    with open(self.raw_jsonl_path, "w", encoding="utf-8") as wf:
+                        wf.writelines(self._raw_lines)
+                except OSError:
+                    pass
+        elif self.raw_jsonl_path and os.path.exists(self.raw_jsonl_path):
+            with open(self.raw_jsonl_path, encoding="utf-8", errors="replace") as f:
+                lines_iter = f.readlines()
+        else:
             return parsed
-        with open(self.raw_jsonl_path, encoding="utf-8", errors="replace") as f:
-            for line in f:
+        for line in lines_iter:
                 line = line.strip()
                 if not line:
                     continue
@@ -493,10 +550,25 @@ class EbpfCollector:
             if self._proc.poll() is None:
                 self._proc.send_signal(signal.SIGTERM)
             try:
-                _, cerr = self._proc.communicate(timeout=5)
+                self._proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
-                _, cerr = self._proc.communicate(timeout=2)
+                self._proc.wait(timeout=2)
+            if self._stdout_thread is not None:
+                self._stdout_thread.join(timeout=2)
+                self._stdout_thread = None
+            cerr = ""
+            if self._proc.stderr is not None:
+                try:
+                    cerr = self._proc.stderr.read() or ""
+                except Exception:
+                    cerr = ""
+            for strm in (self._proc.stdout, self._proc.stderr):
+                if strm is not None:
+                    try:
+                        strm.close()
+                    except Exception:
+                        pass
             t_proc_done = time.monotonic_ns()
             self.health["py_collector_stop_ms"] = round((t_proc_done - t_stop0) / 1e6, 3)
             self.health["collector_rc"] = self._proc.returncode

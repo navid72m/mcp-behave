@@ -1131,21 +1131,25 @@ async def run_proxy(
                 + ebpf_health.get("map_insert_fails", 0)
                 + ebpf_health.get("inflight_drops", 0)
                 + ebpf_health.get("invalid_records", 0)
+                + ebpf_health.get("write_errors", 0)
+                + ebpf_health.get("unknown_records", 0)
             )
             if ebpf_health.get("historical_coverage_degraded") or ebpf_health.get("loss_status") != "known_zero":
                 tracing_status = "partial"
-                partial_evt = BehavioralEvent(
-                    event="os_tracing_status",
-                    session_id=session_id,
-                    server_id=eff_server_id,
-                    kind=KIND_OS_TRACING,
-                    timestamp=time.time(),
-                    source="monitor",
-                    evidence_tier="observed",
-                    payload=ebpf_health,
-                )
-                await bus.publish(partial_evt)
-                telemetry.record(partial_evt)
+            final_os_payload = dict(ebpf_health)
+            final_os_payload["status"] = tracing_status
+            final_os_evt = BehavioralEvent(
+                event="os_tracing_status",
+                session_id=session_id,
+                server_id=eff_server_id,
+                kind=KIND_OS_TRACING,
+                timestamp=time.time(),
+                source="monitor",
+                evidence_tier="observed",
+                payload=final_os_payload,
+            )
+            await bus.publish(final_os_evt)
+            telemetry.record(final_os_evt)
         if tracer_server:
             _finalize_tracer_drain()
             uninstrumented = tracer_server.get_uninstrumented_descendants(grace_period=0.0)

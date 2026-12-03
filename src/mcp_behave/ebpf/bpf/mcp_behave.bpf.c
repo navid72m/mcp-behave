@@ -26,18 +26,20 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 #define AF_INET6 10
 #endif
 
-/* Hash map tracking the target MCP server TGID (init_pid_ns) and its child processes */
+/* Hash map tracking the target MCP server TGID (init_pid_ns) and its child processes.
+ * Value is expected start_boottime tick (0 for kernel-forked descendants). */
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 4096);
     __type(key, __u32);
-    __type(value, __u8);
+    __type(value, __u64);
 } target_pids SEC(".maps");
 
 /* Namespace-scoped initial PID registration (handles Docker/container PID namespaces) */
 struct pidns_config {
     __u64 dev;
     __u64 ino;
+    __u64 tick_ns;
     __u8  enabled;
     __u8  _pad[7];
 };
@@ -53,7 +55,7 @@ struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 256);
     __type(key, __u32);
-    __type(value, __u8);
+    __type(value, __u64);
 } target_ns_pids SEC(".maps");
 
 /* Ring buffer for streaming normalized events to userspace */
@@ -122,14 +124,26 @@ static __always_inline void inc_stat(__u32 idx) {
     }
 }
 
-static __always_inline bool is_target_process(__u32 tgid) {
-    __u8 *tracked = bpf_map_lookup_elem(&target_pids, &tgid);
-    if (tracked != NULL) {
+static __always_inline bool start_tick_matches(__u64 expected_tick, struct pidns_config *cfg) {
+    if (expected_tick == 0 || !cfg || cfg->tick_ns == 0) {
         return true;
     }
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
+    __u64 boot_ns = BPF_CORE_READ(task, start_boottime);
+    __u64 actual_tick = boot_ns / cfg->tick_ns;
+    /* Allow +/-1 tick tolerance for integer rounding between /proc/stat and start_boottime */
+    return (actual_tick >= expected_tick - 1) && (actual_tick <= expected_tick + 1);
+}
 
+static __always_inline bool is_target_process(__u32 tgid) {
     __u32 zero = 0;
     struct pidns_config *cfg = bpf_map_lookup_elem(&pidns_cfg, &zero);
+
+    __u64 *tracked = bpf_map_lookup_elem(&target_pids, &tgid);
+    if (tracked != NULL) {
+        return start_tick_matches(*tracked, cfg);
+    }
+
     if (!cfg || !cfg->enabled) {
         return false;
     }
@@ -137,10 +151,14 @@ static __always_inline bool is_target_process(__u32 tgid) {
     struct bpf_pidns_info nsdata = {};
     if (bpf_get_ns_current_pid_tgid(cfg->dev, cfg->ino, &nsdata, sizeof(nsdata)) == 0) {
         __u32 ns_tgid = nsdata.tgid;
-        if (bpf_map_lookup_elem(&target_ns_pids, &ns_tgid) != NULL) {
-            /* Promote init-ns TGID into target_pids for fast-path & fork propagation */
-            __u8 one = 1;
-            bpf_map_update_elem(&target_pids, &tgid, &one, BPF_ANY);
+        __u64 *ns_expected = bpf_map_lookup_elem(&target_ns_pids, &ns_tgid);
+        if (ns_expected != NULL) {
+            if (!start_tick_matches(*ns_expected, cfg)) {
+                return false;
+            }
+            /* Promote init-ns TGID into target_pids with bound start_boottime tick */
+            __u64 exp = *ns_expected;
+            bpf_map_update_elem(&target_pids, &tgid, &exp, BPF_ANY);
             return true;
         }
     }
@@ -169,8 +187,8 @@ int handle_process_fork(struct trace_event_raw_sched_process_fork *ctx) {
         return 0;
     }
 
-    __u8 one = 1;
-    if (bpf_map_update_elem(&target_pids, &child_pid, &one, BPF_ANY) != 0) {
+    __u64 zero_tick = 0;
+    if (bpf_map_update_elem(&target_pids, &child_pid, &zero_tick, BPF_ANY) != 0) {
         inc_stat(MCP_STAT_MAP_INSERT_FAILS);
     }
 
@@ -204,10 +222,11 @@ int handle_process_exit(struct trace_event_raw_sched_process_template *ctx) {
     bpf_map_delete_elem(&inflight_openat, &pid_tgid);
     bpf_map_delete_elem(&inflight_connect, &pid_tgid);
 
-    /* Only remove TGID when the last thread in the thread group exits */
+    /* signal->live is decremented in do_exit() BEFORE trace_sched_process_exit fires:
+     * live_threads > 0 means other live threads remain; <= 0 means last live thread exited. */
     struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
-    int nr_threads = BPF_CORE_READ(task, signal, nr_threads);
-    if (nr_threads > 1) {
+    int live_threads = BPF_CORE_READ(task, signal, live.counter);
+    if (live_threads > 0) {
         if (tid != tgid) {
             bpf_map_delete_elem(&target_pids, &tid);
         }

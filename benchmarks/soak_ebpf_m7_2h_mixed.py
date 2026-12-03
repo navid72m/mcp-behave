@@ -954,13 +954,25 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                     if "loss_status" in tr_p and tr_p["loss_status"] != "known_zero":
                         failure_reasons.append(f"os_tracing[{idx}] loss_status={tr_p['loss_status']}")
                 final_tr = os_tr[-1].get("payload")
-                if isinstance(final_tr, dict):
-                    if "shutdown_reconciled" in final_tr and final_tr["shutdown_reconciled"] is not True:
-                        failure_reasons.append(f"Final os_tracing shutdown_reconciled={final_tr['shutdown_reconciled']}")
-                    if "events_received" in final_tr:
-                        ev_rx = final_tr.get("events_received")
-                        if isinstance(ev_rx, bool) or not isinstance(ev_rx, int) or ev_rx <= 0:
-                            failure_reasons.append(f"Final os_tracing events_received={ev_rx!r} (expected int > 0)")
+                if not isinstance(final_tr, dict):
+                    failure_reasons.append("Final os_tracing payload is not a JSON object")
+                else:
+                    if final_tr.get("loss_status") != "known_zero":
+                        failure_reasons.append(f"Final os_tracing loss_status={final_tr.get('loss_status')!r} (expected 'known_zero')")
+                    if final_tr.get("total_loss_known") is not True:
+                        failure_reasons.append(f"Final os_tracing total_loss_known={final_tr.get('total_loss_known')!r} (expected True)")
+                    if final_tr.get("known_min_loss") != 0:
+                        failure_reasons.append(f"Final os_tracing known_min_loss={final_tr.get('known_min_loss')!r} (expected 0)")
+                    if final_tr.get("shutdown_reconciled") is not True:
+                        failure_reasons.append(f"Final os_tracing shutdown_reconciled={final_tr.get('shutdown_reconciled')!r} (expected True)")
+                    if final_tr.get("stats_ok") is not True or final_tr.get("drain_ok") is not True:
+                        failure_reasons.append(f"Final os_tracing stats_ok={final_tr.get('stats_ok')!r} drain_ok={final_tr.get('drain_ok')!r}")
+                    ev_rx = final_tr.get("events_received")
+                    ev_del = final_tr.get("events_delivered")
+                    if isinstance(ev_rx, bool) or not isinstance(ev_rx, int) or ev_rx <= 0:
+                        failure_reasons.append(f"Final os_tracing events_received={ev_rx!r} (expected int > 0)")
+                    if ev_del != ev_rx:
+                        failure_reasons.append(f"Final os_tracing events_delivered={ev_del!r} != events_received={ev_rx!r}")
 
             if ok_calls <= 0:
                 failure_reasons.append("No successful RPC tool calls recorded")

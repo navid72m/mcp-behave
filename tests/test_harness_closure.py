@@ -107,8 +107,13 @@ if MODE != "missing_final_telemetry":
         "status": "active",
         "backend": "ebpf",
         "shutdown_reconciled": True,
+        "stats_ok": True,
+        "drain_ok": True,
         "loss_status": "known_zero",
+        "total_loss_known": True,
+        "known_min_loss": 0,
         "events_received": max(1, calls_seen),
+        "events_delivered": max(1, calls_seen),
     })
     emit_event("session_end", {
         "exit_code": 0,
@@ -450,12 +455,17 @@ def test_descendant_process_cleanup_on_shutdown_timeout(tmp_path: Path, monkeypa
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["qualification_passed"] is False
     desc_pid = int(desc_pid_file.read_text(encoding="utf-8").strip())
-    # Brief wait for kernel reaper
+    # Brief wait for kernel reaper (or zombie state if container PID 1 doesn't reap immediately)
+    dead = False
     for _ in range(10):
         try:
             os.kill(desc_pid, 0)
+            status_p = Path(f"/proc/{desc_pid}/status")
+            if status_p.exists() and "State:\tZ" in status_p.read_text(encoding="utf-8", errors="ignore"):
+                dead = True
+                break
             time.sleep(0.05)
         except ProcessLookupError:
+            dead = True
             break
-    with pytest.raises(ProcessLookupError):
-        os.kill(desc_pid, 0)
+    assert dead, f"Descendant PID {desc_pid} remained alive after process-group SIGKILL"
