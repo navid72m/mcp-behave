@@ -148,20 +148,68 @@ def test_collector_trusted_artifact_integrity_root(tmp_path):
     assert "sha-256 integrity verification failed" in r_sha.stderr.lower()
 
 
+def _is_safe_ancestor_chain(path: Path) -> bool:
+    """Return True if every path component from / to path is a non-symlink without group/world write bits."""
+    import stat
+
+    cur = Path("/")
+    for part in path.parts[1:]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return False
+        if (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)) != 0:
+            return False
+    return True
+
+
+def _create_safe_fixture_dir() -> Path | None:
+    """Create a temporary directory under an ancestor chain with no group/world-writable or symlinked parents."""
+    import tempfile
+
+    candidates = [
+        Path.home(),
+        Path(__file__).resolve().parent.parent,
+        Path(f"/run/user/{os.geteuid()}"),
+    ]
+    for base in candidates:
+        if not base.is_dir() or not os.access(base, os.W_OK | os.X_OK):
+            continue
+        if not _is_safe_ancestor_chain(base):
+            continue
+        d = Path(tempfile.mkdtemp(prefix="mcpb_trusted_open_", dir=str(base)))
+        os.chmod(d, 0o755)
+        if _is_safe_ancestor_chain(d):
+            return d
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+    return None
+
+
 @pytest.mark.skipif(platform.system() != "Linux", reason="Linux trusted_open.h C unit test")
 def test_trusted_open_and_sha256_integrity_c_unit(tmp_path):
     """Verify open_trusted_no_symlinks() and mcp_sha256_hex() under both root and non-root execution."""
+    import errno as py_errno
+    import hashlib
     import shutil
 
     cc = shutil.which("gcc") or shutil.which("cc")
     if not cc:
         pytest.skip("C compiler not available")
 
-    ebpf_dir = Path(__file__).resolve().parent.parent / "src" / "mcp_behave" / "ebpf"
-    harness_c = tmp_path / "trusted_open_test.c"
-    harness_bin = tmp_path / "trusted_open_test"
-    harness_c.write_text(
-        """
+    safe_base = _create_safe_fixture_dir()
+    if safe_base is None:
+        pytest.skip("No writable ancestor chain without group/world-writable directories")
+
+    try:
+        ebpf_dir = Path(__file__).resolve().parent.parent / "src" / "mcp_behave" / "ebpf"
+        harness_c = safe_base / "trusted_open_test.c"
+        harness_bin = safe_base / "trusted_open_test"
+        harness_c.write_text(
+            """
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -184,7 +232,10 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "sha256") == 0) {
         int fd = open_trusted_no_symlinks(path, false);
-        if (fd < 0) return 1;
+        if (fd < 0) {
+            fprintf(stderr, "errno=%d\\n", errno);
+            return 1;
+        }
         unsigned char buf[4096];
         ssize_t n = read(fd, buf, sizeof(buf));
         close(fd);
@@ -197,70 +248,86 @@ int main(int argc, char **argv) {
     return 2;
 }
 """,
-        encoding="utf-8",
-    )
-    subprocess.run(
-        [cc, "-O2", "-Wall", "-Wextra", "-Werror", f"-I{ebpf_dir}", str(harness_c), "-o", str(harness_bin)],
-        check=True,
-    )
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [cc, "-O2", "-Wall", "-Wextra", "-Werror", f"-I{ebpf_dir}", str(harness_c), "-o", str(harness_bin)],
+            check=True,
+        )
 
-    safe_dir = tmp_path / "safe"
-    safe_dir.mkdir(mode=0o755)
-    os.chmod(tmp_path, 0o755)
-    target = safe_dir / "artifact.bpf.o"
-    payload = b"trusted-bpf-bytes"
-    target.write_bytes(payload)
-    os.chmod(target, 0o644)
+        safe_dir = safe_base / "safe"
+        safe_dir.mkdir(mode=0o755)
+        os.chmod(safe_dir, 0o755)
+        target = safe_dir / "artifact.bpf.o"
+        payload = b"trusted-bpf-bytes"
+        target.write_bytes(payload)
+        os.chmod(target, 0o644)
 
-    # 1. Valid file with require_root_owner=false succeeds
-    r_ok = subprocess.run([str(harness_bin), "open_no_root", str(target)], capture_output=True, text=True)
-    assert r_ok.returncode == 0, r_ok.stderr
+        # 1. Positive control: valid file beneath protected ancestor chain succeeds
+        r_ok = subprocess.run([str(harness_bin), "open_no_root", str(target)], capture_output=True, text=True)
+        assert r_ok.returncode == 0, r_ok.stderr
 
-    # 2. Symlinked artifact rejected (ELOOP=40 on Linux)
-    sym_file = safe_dir / "sym.bpf.o"
-    sym_file.symlink_to(target)
-    r_sym = subprocess.run([str(harness_bin), "open_no_root", str(sym_file)], capture_output=True, text=True)
-    assert r_sym.returncode == 1
+        # 2. Symlinked artifact rejected with ELOOP
+        sym_file = safe_dir / "sym.bpf.o"
+        sym_file.symlink_to(target)
+        r_sym = subprocess.run([str(harness_bin), "open_no_root", str(sym_file)], capture_output=True, text=True)
+        assert r_sym.returncode == 1
+        assert f"errno={py_errno.ELOOP}" in r_sym.stderr
 
-    # 3. Symlinked parent directory rejected
-    sym_dir = tmp_path / "sym_dir"
-    sym_dir.symlink_to(safe_dir)
-    r_sdir = subprocess.run([str(harness_bin), "open_no_root", str(sym_dir / "artifact.bpf.o")], capture_output=True, text=True)
-    assert r_sdir.returncode == 1
+        # 3. Symlinked parent directory rejected with ELOOP
+        sym_dir = safe_base / "sym_dir"
+        sym_dir.symlink_to(safe_dir)
+        r_sdir = subprocess.run([str(harness_bin), "open_no_root", str(sym_dir / "artifact.bpf.o")], capture_output=True, text=True)
+        assert r_sdir.returncode == 1
+        assert f"errno={py_errno.ELOOP}" in r_sdir.stderr
 
-    # 4. Group-writable (0660) and world-writable (0666) artifacts rejected (EACCES)
-    for mode in (0o660, 0o666):
-        ww = safe_dir / f"w_{mode:o}.bpf.o"
-        ww.write_bytes(payload)
-        os.chmod(ww, mode)
-        r_ww = subprocess.run([str(harness_bin), "open_no_root", str(ww)], capture_output=True, text=True)
-        assert r_ww.returncode == 1
+        # 4. Group-writable (0660) and world-writable (0666) artifacts rejected with EACCES
+        for mode in (0o660, 0o666):
+            ww = safe_dir / f"w_{mode:o}.bpf.o"
+            ww.write_bytes(payload)
+            os.chmod(ww, mode)
+            r_ww = subprocess.run([str(harness_bin), "open_no_root", str(ww)], capture_output=True, text=True)
+            assert r_ww.returncode == 1
+            assert f"errno={py_errno.EACCES}" in r_ww.stderr
 
-    # 5. Group/world-writable parent directory rejected
-    bad_dir = tmp_path / "bad_dir"
-    bad_dir.mkdir(mode=0o777)
-    os.chmod(bad_dir, 0o777)
-    in_bad = bad_dir / "a.bpf.o"
-    in_bad.write_bytes(payload)
-    os.chmod(in_bad, 0o644)
-    r_bdir = subprocess.run([str(harness_bin), "open_no_root", str(in_bad)], capture_output=True, text=True)
-    assert r_bdir.returncode == 1
+        # 5. Otherwise valid artifact (0644) beneath a world-writable ancestor (0777) rejected with EACCES
+        ww_ancestor = safe_base / "ww_ancestor"
+        ww_ancestor.mkdir(mode=0o777)
+        os.chmod(ww_ancestor, 0o777)
+        clean_child_dir = ww_ancestor / "clean_child"
+        clean_child_dir.mkdir(mode=0o755)
+        os.chmod(clean_child_dir, 0o755)
+        in_ww_anc = clean_child_dir / "a.bpf.o"
+        in_ww_anc.write_bytes(payload)
+        os.chmod(in_ww_anc, 0o644)
+        r_bdir = subprocess.run([str(harness_bin), "open_no_root", str(in_ww_anc)], capture_output=True, text=True)
+        assert r_bdir.returncode == 1
+        assert f"errno={py_errno.EACCES}" in r_bdir.stderr
 
-    # 6. Unsafe non-root ownership rejected when require_root_owner=true
-    if os.geteuid() != 0:
-        r_own = subprocess.run([str(harness_bin), "open_root", str(target)], capture_output=True, text=True)
-        assert r_own.returncode == 1
+        # Also verify tmp_path (under 1777 /tmp) is rejected as a world-writable ancestor
+        tmp_art = tmp_path / "under_tmp.bpf.o"
+        tmp_art.write_bytes(payload)
+        os.chmod(tmp_art, 0o644)
+        r_tmp = subprocess.run([str(harness_bin), "open_no_root", str(tmp_art)], capture_output=True, text=True)
+        assert r_tmp.returncode == 1
+        assert f"errno={py_errno.EACCES}" in r_tmp.stderr
 
-    # 7. SHA-256 digest matches Python hashlib and detects tampering
-    import hashlib
+        # 6. Unsafe non-root ownership rejected with EACCES when require_root_owner=true
+        if os.geteuid() != 0:
+            r_own = subprocess.run([str(harness_bin), "open_root", str(target)], capture_output=True, text=True)
+            assert r_own.returncode == 1
+            assert f"errno={py_errno.EACCES}" in r_own.stderr
 
-    r_sha = subprocess.run([str(harness_bin), "sha256", str(target)], capture_output=True, text=True, check=True)
-    assert r_sha.stdout.strip() == hashlib.sha256(payload).hexdigest()
-    tampered = safe_dir / "tampered.bpf.o"
-    tampered.write_bytes(payload + b"X")
-    os.chmod(tampered, 0o644)
-    r_tsha = subprocess.run([str(harness_bin), "sha256", str(tampered)], capture_output=True, text=True, check=True)
-    assert r_tsha.stdout.strip() != hashlib.sha256(payload).hexdigest()
+        # 7. SHA-256 digest matches Python hashlib and detects tampering
+        r_sha = subprocess.run([str(harness_bin), "sha256", str(target)], capture_output=True, text=True, check=True)
+        assert r_sha.stdout.strip() == hashlib.sha256(payload).hexdigest()
+        tampered = safe_dir / "tampered.bpf.o"
+        tampered.write_bytes(payload + b"X")
+        os.chmod(tampered, 0o644)
+        r_tsha = subprocess.run([str(harness_bin), "sha256", str(tampered)], capture_output=True, text=True, check=True)
+        assert r_tsha.stdout.strip() != hashlib.sha256(payload).hexdigest()
+    finally:
+        shutil.rmtree(safe_base, ignore_errors=True)
 
 
 def test_malformed_telemetry_marks_nonzero_loss():
