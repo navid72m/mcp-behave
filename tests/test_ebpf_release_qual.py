@@ -66,8 +66,38 @@ def test_is_ebpf_supported_recognizes_cap_eff(monkeypatch):
 
 
 @pytest.mark.skipif(platform.system() != "Linux", reason="Linux eBPF collector binary test")
-def test_collector_rejects_symlink_and_world_writable_bpf_obj(tmp_path):
-    """collector.c must reject symlinked and group/world-writable --bpf-obj files."""
+def test_collector_rejects_nonroot_caller_overrides(tmp_path):
+    """Non-root callers must be rejected before loading any caller-supplied --bpf-obj or --out."""
+    if os.geteuid() == 0:
+        pytest.skip("Test requires unprivileged non-root caller")
+    col_bin, bpf_obj = find_ebpf_artifacts()
+    if not col_bin or not bpf_obj:
+        pytest.skip("Built eBPF artifacts not present")
+
+    candidate = tmp_path / "override.bpf.o"
+    candidate.write_bytes(Path(bpf_obj).read_bytes())
+    r_obj = subprocess.run(
+        [col_bin, "--bpf-obj", str(candidate), "--pid", str(os.getpid())],
+        capture_output=True,
+        text=True,
+    )
+    assert r_obj.returncode == 2
+    assert "Unauthorized --bpf-obj override in privileged mode" in r_obj.stderr
+
+    r_out = subprocess.run(
+        [col_bin, "--out", str(tmp_path / "out.jsonl"), "--pid", str(os.getpid())],
+        capture_output=True,
+        text=True,
+    )
+    assert r_out.returncode == 2
+    assert "Unauthorized --out destination in privileged mode" in r_out.stderr
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="Linux eBPF collector binary test")
+def test_collector_trusted_artifact_integrity_root(tmp_path):
+    """Root-mode collector must reject symlinked, writable, non-root-owned, and digest-mismatched BPF objects."""
+    if os.geteuid() != 0:
+        pytest.skip("Root required to exercise --bpf-obj path beyond non-root override gate")
     col_bin, bpf_obj = find_ebpf_artifacts()
     if not col_bin or not bpf_obj:
         pytest.skip("Built eBPF artifacts not present")
@@ -76,13 +106,161 @@ def test_collector_rejects_symlink_and_world_writable_bpf_obj(tmp_path):
     sym.symlink_to(bpf_obj)
     r_sym = subprocess.run([col_bin, "--bpf-obj", str(sym), "--pid", str(os.getpid())], capture_output=True, text=True)
     assert r_sym.returncode != 0
+    assert "invalid or untrusted --bpf-obj" in r_sym.stderr.lower()
+
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir(mode=0o755)
+    sym_dir = tmp_path / "sym_dir"
+    sym_dir.symlink_to(real_dir)
+    in_sym_dir = real_dir / "obj.bpf.o"
+    in_sym_dir.write_bytes(Path(bpf_obj).read_bytes())
+    os.chmod(in_sym_dir, 0o644)
+    r_sdir = subprocess.run(
+        [col_bin, "--bpf-obj", str(sym_dir / "obj.bpf.o"), "--pid", str(os.getpid())],
+        capture_output=True,
+        text=True,
+    )
+    assert r_sdir.returncode != 0
+    assert "invalid or untrusted --bpf-obj" in r_sdir.stderr.lower()
 
     ww = tmp_path / "ww.bpf.o"
     ww.write_bytes(Path(bpf_obj).read_bytes())
     os.chmod(ww, 0o666)
     r_ww = subprocess.run([col_bin, "--bpf-obj", str(ww), "--pid", str(os.getpid())], capture_output=True, text=True)
-    assert r_ww.returncode != 0
-    assert "untrusted" in r_ww.stderr.lower() or "permission denied" in r_ww.stderr.lower()
+    assert r_ww.returncode == 1
+    assert "invalid or untrusted --bpf-obj" in r_ww.stderr.lower()
+
+    nonroot_obj = tmp_path / "nonroot.bpf.o"
+    nonroot_obj.write_bytes(Path(bpf_obj).read_bytes())
+    os.chmod(nonroot_obj, 0o644)
+    os.chown(nonroot_obj, 65534, 65534)
+    r_own = subprocess.run([col_bin, "--bpf-obj", str(nonroot_obj), "--pid", str(os.getpid())], capture_output=True, text=True)
+    assert r_own.returncode == 1
+    assert "invalid or untrusted --bpf-obj" in r_own.stderr.lower()
+
+    bad_sha = tmp_path / "bad_sha.bpf.o"
+    raw = bytearray(Path(bpf_obj).read_bytes())
+    raw[-1] ^= 0xFF
+    bad_sha.write_bytes(bytes(raw))
+    os.chmod(bad_sha, 0o644)
+    r_sha = subprocess.run([col_bin, "--bpf-obj", str(bad_sha), "--pid", str(os.getpid())], capture_output=True, text=True)
+    assert r_sha.returncode == 1
+    assert "sha-256 integrity verification failed" in r_sha.stderr.lower()
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="Linux trusted_open.h C unit test")
+def test_trusted_open_and_sha256_integrity_c_unit(tmp_path):
+    """Verify open_trusted_no_symlinks() and mcp_sha256_hex() under both root and non-root execution."""
+    import shutil
+
+    cc = shutil.which("gcc") or shutil.which("cc")
+    if not cc:
+        pytest.skip("C compiler not available")
+
+    ebpf_dir = Path(__file__).resolve().parent.parent / "src" / "mcp_behave" / "ebpf"
+    harness_c = tmp_path / "trusted_open_test.c"
+    harness_bin = tmp_path / "trusted_open_test"
+    harness_c.write_text(
+        """
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include "trusted_open.h"
+#include "sha256_inline.h"
+
+int main(int argc, char **argv) {
+    if (argc < 3) return 2;
+    const char *mode = argv[1];
+    const char *path = argv[2];
+    if (strcmp(mode, "open_no_root") == 0 || strcmp(mode, "open_root") == 0) {
+        bool req_root = (strcmp(mode, "open_root") == 0);
+        int fd = open_trusted_no_symlinks(path, req_root);
+        if (fd < 0) {
+            fprintf(stderr, "errno=%d\\n", errno);
+            return 1;
+        }
+        close(fd);
+        return 0;
+    }
+    if (strcmp(mode, "sha256") == 0) {
+        int fd = open_trusted_no_symlinks(path, false);
+        if (fd < 0) return 1;
+        unsigned char buf[4096];
+        ssize_t n = read(fd, buf, sizeof(buf));
+        close(fd);
+        if (n < 0) return 1;
+        char hex[65];
+        mcp_sha256_hex(buf, (size_t)n, hex);
+        printf("%s\\n", hex);
+        return 0;
+    }
+    return 2;
+}
+""",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [cc, "-O2", "-Wall", "-Wextra", "-Werror", f"-I{ebpf_dir}", str(harness_c), "-o", str(harness_bin)],
+        check=True,
+    )
+
+    safe_dir = tmp_path / "safe"
+    safe_dir.mkdir(mode=0o755)
+    os.chmod(tmp_path, 0o755)
+    target = safe_dir / "artifact.bpf.o"
+    payload = b"trusted-bpf-bytes"
+    target.write_bytes(payload)
+    os.chmod(target, 0o644)
+
+    # 1. Valid file with require_root_owner=false succeeds
+    r_ok = subprocess.run([str(harness_bin), "open_no_root", str(target)], capture_output=True, text=True)
+    assert r_ok.returncode == 0, r_ok.stderr
+
+    # 2. Symlinked artifact rejected (ELOOP=40 on Linux)
+    sym_file = safe_dir / "sym.bpf.o"
+    sym_file.symlink_to(target)
+    r_sym = subprocess.run([str(harness_bin), "open_no_root", str(sym_file)], capture_output=True, text=True)
+    assert r_sym.returncode == 1
+
+    # 3. Symlinked parent directory rejected
+    sym_dir = tmp_path / "sym_dir"
+    sym_dir.symlink_to(safe_dir)
+    r_sdir = subprocess.run([str(harness_bin), "open_no_root", str(sym_dir / "artifact.bpf.o")], capture_output=True, text=True)
+    assert r_sdir.returncode == 1
+
+    # 4. Group-writable (0660) and world-writable (0666) artifacts rejected (EACCES)
+    for mode in (0o660, 0o666):
+        ww = safe_dir / f"w_{mode:o}.bpf.o"
+        ww.write_bytes(payload)
+        os.chmod(ww, mode)
+        r_ww = subprocess.run([str(harness_bin), "open_no_root", str(ww)], capture_output=True, text=True)
+        assert r_ww.returncode == 1
+
+    # 5. Group/world-writable parent directory rejected
+    bad_dir = tmp_path / "bad_dir"
+    bad_dir.mkdir(mode=0o777)
+    os.chmod(bad_dir, 0o777)
+    in_bad = bad_dir / "a.bpf.o"
+    in_bad.write_bytes(payload)
+    os.chmod(in_bad, 0o644)
+    r_bdir = subprocess.run([str(harness_bin), "open_no_root", str(in_bad)], capture_output=True, text=True)
+    assert r_bdir.returncode == 1
+
+    # 6. Unsafe non-root ownership rejected when require_root_owner=true
+    if os.geteuid() != 0:
+        r_own = subprocess.run([str(harness_bin), "open_root", str(target)], capture_output=True, text=True)
+        assert r_own.returncode == 1
+
+    # 7. SHA-256 digest matches Python hashlib and detects tampering
+    import hashlib
+
+    r_sha = subprocess.run([str(harness_bin), "sha256", str(target)], capture_output=True, text=True, check=True)
+    assert r_sha.stdout.strip() == hashlib.sha256(payload).hexdigest()
+    tampered = safe_dir / "tampered.bpf.o"
+    tampered.write_bytes(payload + b"X")
+    os.chmod(tampered, 0o644)
+    r_tsha = subprocess.run([str(harness_bin), "sha256", str(tampered)], capture_output=True, text=True, check=True)
+    assert r_tsha.stdout.strip() != hashlib.sha256(payload).hexdigest()
 
 
 def test_malformed_telemetry_marks_nonzero_loss():

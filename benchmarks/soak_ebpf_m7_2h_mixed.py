@@ -526,25 +526,49 @@ def _write_report(json_out: str, doc: dict[str, Any]) -> None:
 
 
 async def _terminate_proc(proc: asyncio.subprocess.Process | None) -> None:
-    if proc is None or proc.returncode is not None:
+    if proc is None:
         return
-    try:
-        proc.terminate()
-    except ProcessLookupError:
-        return
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=2.0)
-        return
-    except asyncio.TimeoutError:
-        pass
-    try:
-        proc.kill()
-    except ProcessLookupError:
-        return
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=2.0)
-    except asyncio.TimeoutError:
-        pass
+    pgid: int | None = None
+    if hasattr(os, "getpgid"):
+        try:
+            pgid = os.getpgid(proc.pid)
+        except (ProcessLookupError, PermissionError, OSError):
+            pgid = None
+
+    if proc.returncode is None:
+        try:
+            if pgid is not None and hasattr(os, "killpg"):
+                os.killpg(pgid, signal.SIGTERM)
+            else:
+                proc.terminate()
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+        except asyncio.TimeoutError:
+            try:
+                if pgid is not None and hasattr(os, "killpg"):
+                    os.killpg(pgid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except asyncio.TimeoutError:
+                pass
+    elif pgid is not None and hasattr(os, "killpg"):
+        # Proxy already exited; ensure any lingering process-group descendants are reaped/killed
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
 
 
 async def run_mixed_soak(config: SoakConfig) -> int:
@@ -635,6 +659,7 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
                 limit=1024 * 1024,
+                start_new_session=(os.name == "posix"),
             )
             assert proc.stdin and proc.stdout and proc.stderr
             client = _McpRpcClient(proc, stderr_cap)
@@ -679,12 +704,25 @@ async def run_mixed_soak(config: SoakConfig) -> int:
             while time.monotonic() < ready_deadline:
                 if proc.returncode is not None:
                     raise ConnectionError(f"Proxy exited during collector readiness check (rc={proc.returncode})")
-                evts, _ = _read_session_events(state_dir)
+                evts, init_malformed_jsonl = _read_session_events(state_dir)
+                if init_malformed_jsonl > 0:
+                    raise RuntimeError(f"Malformed JSONL in session telemetry during startup ({init_malformed_jsonl} lines)")
+                if any(e.get("kind") == "blind_spot" for e in evts):
+                    raise RuntimeError("Blind spot event emitted during collector readiness")
                 os_tr = [e for e in evts if e.get("kind") == "os_tracing"]
-                active_ok = any(
-                    isinstance(e.get("payload"), dict) and e["payload"].get("status") == "active"
-                    for e in os_tr
-                )
+                if os_tr:
+                    latest_tr = os_tr[-1].get("payload")
+                    if not isinstance(latest_tr, dict):
+                        raise RuntimeError("Malformed os_tracing payload during startup")
+                    st = latest_tr.get("status")
+                    if st in ("disabled", "failed", "partial") or latest_tr.get("historical_coverage_degraded") is True:
+                        raise RuntimeError(f"Collector reported non-active startup status={st}: {latest_tr}")
+                    ls = latest_tr.get("loss_status")
+                    if ls not in (None, "known_zero"):
+                        raise RuntimeError(f"Collector reported non-zero/unknown startup loss_status={ls}")
+                    active_ok = st == "active"
+                else:
+                    active_ok = False
                 cpid = find_collector(proc.pid)
                 if active_ok and (not config.require_collector_pid or cpid is not None):
                     initial_collector_pid = cpid
@@ -879,30 +917,50 @@ async def run_mixed_soak(config: SoakConfig) -> int:
 
             end_evts = [e for e in events if e.get("kind") == "session_end"]
             os_tr = [e for e in events if e.get("kind") == "os_tracing"]
+            blind_spots = [e for e in events if e.get("kind") == "blind_spot"]
+            if blind_spots:
+                failure_reasons.append(f"Session telemetry recorded {len(blind_spots)} blind_spot event(s)")
 
-            if not end_evts:
-                failure_reasons.append("Missing session_end event in session telemetry")
+            sess_ids = {e.get("session_id") for e in events if isinstance(e.get("session_id"), str) and e.get("session_id")}
+            if len(sess_ids) > 1:
+                failure_reasons.append(f"Contradictory session_id values in telemetry: {sorted(sess_ids)}")
+
+            if len(end_evts) != 1:
+                failure_reasons.append(f"Expected exactly 1 session_end event, found {len(end_evts)}")
             else:
-                end_p = end_evts[-1].get("payload") or {}
-                if end_p.get("exit_code") != 0:
-                    failure_reasons.append(f"session_end exit_code={end_p.get('exit_code')} (expected 0)")
-                if end_p.get("os_tracing_final") != "active":
-                    failure_reasons.append(f"session_end os_tracing_final={end_p.get('os_tracing_final')} (expected 'active')")
-                if end_p.get("dropped_records", 0) != 0:
-                    failure_reasons.append(f"session_end dropped_records={end_p.get('dropped_records')} (expected 0)")
+                end_p = end_evts[0].get("payload")
+                if not isinstance(end_p, dict):
+                    failure_reasons.append("session_end payload is not a JSON object")
+                else:
+                    if end_p.get("exit_code") != 0:
+                        failure_reasons.append(f"session_end exit_code={end_p.get('exit_code')} (expected 0)")
+                    if end_p.get("os_tracing_final") != "active":
+                        failure_reasons.append(f"session_end os_tracing_final={end_p.get('os_tracing_final')} (expected 'active')")
+                    if end_p.get("dropped_records") != 0:
+                        failure_reasons.append(f"session_end dropped_records={end_p.get('dropped_records')} (expected 0)")
 
             if not os_tr:
                 failure_reasons.append("Missing os_tracing events in session telemetry")
             else:
-                final_tr = os_tr[-1].get("payload") or {}
-                if final_tr.get("historical_coverage_degraded") is True:
-                    failure_reasons.append("Final os_tracing reports historical_coverage_degraded=True")
-                if "shutdown_reconciled" in final_tr and final_tr["shutdown_reconciled"] is not True:
-                    failure_reasons.append(f"Final os_tracing shutdown_reconciled={final_tr['shutdown_reconciled']}")
-                if "loss_status" in final_tr and final_tr["loss_status"] != "known_zero":
-                    failure_reasons.append(f"Final os_tracing loss_status={final_tr['loss_status']}")
-                if "events_received" in final_tr and int(final_tr.get("events_received") or 0) <= 0:
-                    failure_reasons.append(f"Final os_tracing events_received={final_tr.get('events_received')} (expected > 0)")
+                for idx, tr_evt in enumerate(os_tr):
+                    tr_p = tr_evt.get("payload")
+                    if not isinstance(tr_p, dict):
+                        failure_reasons.append(f"os_tracing[{idx}] payload is not a JSON object")
+                        continue
+                    if tr_p.get("status") not in (None, "active"):
+                        failure_reasons.append(f"os_tracing[{idx}] status={tr_p.get('status')} (expected 'active')")
+                    if tr_p.get("historical_coverage_degraded") is True:
+                        failure_reasons.append(f"os_tracing[{idx}] reports historical_coverage_degraded=True")
+                    if "loss_status" in tr_p and tr_p["loss_status"] != "known_zero":
+                        failure_reasons.append(f"os_tracing[{idx}] loss_status={tr_p['loss_status']}")
+                final_tr = os_tr[-1].get("payload")
+                if isinstance(final_tr, dict):
+                    if "shutdown_reconciled" in final_tr and final_tr["shutdown_reconciled"] is not True:
+                        failure_reasons.append(f"Final os_tracing shutdown_reconciled={final_tr['shutdown_reconciled']}")
+                    if "events_received" in final_tr:
+                        ev_rx = final_tr.get("events_received")
+                        if isinstance(ev_rx, bool) or not isinstance(ev_rx, int) or ev_rx <= 0:
+                            failure_reasons.append(f"Final os_tracing events_received={ev_rx!r} (expected int > 0)")
 
             if ok_calls <= 0:
                 failure_reasons.append("No successful RPC tool calls recorded")
@@ -939,9 +997,12 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                     loop.remove_signal_handler(sig)
                 except Exception:
                     pass
-            if client is not None:
-                await client.close_tasks()
-            await _terminate_proc(proc)
+            try:
+                if client is not None:
+                    await client.close_tasks()
+                await _terminate_proc(proc)
+            except BaseException:
+                pass
             if not events:
                 try:
                     events, malformed_jsonl = _read_session_events(state_dir)

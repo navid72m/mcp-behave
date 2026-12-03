@@ -399,3 +399,63 @@ def test_successful_short_smoke(tmp_path: Path, monkeypatch):
     assert data["provenance"]["dependencies"]["python_version"]
     assert isinstance(data["samples"][0]["win_p50_ms"], float)
     assert isinstance(data["samples"][0]["win_p95_ms"], float)
+
+
+def test_contradictory_telemetry_rejected(tmp_path: Path, monkeypatch):
+    contradictory_proxy = BASE_FAKE_PROXY + """
+emit_event("os_tracing", {"status": "partial", "reason": "stale_degraded"})
+emit_event("session_end", {"exit_code": 0, "os_tracing_final": "active", "dropped_records": 0})
+"""
+    monkeypatch.setenv("FAKE_PROXY_MODE", "ok")
+    proxy = _write_fake_proxy(tmp_path, contradictory_proxy, name="contradictory_proxy.py")
+    out = tmp_path / "contradictory.json"
+    cfg = SoakConfig(
+        duration_s=0.4,
+        sample_interval_s=0.2,
+        json_out=str(out),
+        require_collector_pid=False,
+        proxy_cmd_builder=_make_cmd_builder(proxy),
+    )
+    rc = asyncio.run(run_mixed_soak(cfg))
+    assert rc != 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["qualification_passed"] is False
+    joined = " ".join(data["failure_reasons"])
+    assert "Expected exactly 1 session_end" in joined or "status=partial" in joined
+
+
+def test_descendant_process_cleanup_on_shutdown_timeout(tmp_path: Path, monkeypatch):
+    desc_pid_file = tmp_path / "descendant.pid"
+    desc_proxy = BASE_FAKE_PROXY.replace(
+        'if MODE == "ignore_shutdown":\n    import signal\n    signal.signal(signal.SIGTERM, lambda *a: None)',
+        f'if MODE == "ignore_shutdown":\n'
+        f'    import signal, subprocess\n'
+        f'    _d = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])\n'
+        f'    open({str(desc_pid_file)!r}, "w").write(str(_d.pid))\n'
+        f'    signal.signal(signal.SIGTERM, lambda *a: None)',
+    )
+    monkeypatch.setenv("FAKE_PROXY_MODE", "ignore_shutdown")
+    proxy = _write_fake_proxy(tmp_path, desc_proxy, name="desc_proxy.py")
+    out = tmp_path / "desc_cleanup.json"
+    cfg = SoakConfig(
+        duration_s=0.4,
+        sample_interval_s=0.2,
+        json_out=str(out),
+        shutdown_timeout_s=0.4,
+        require_collector_pid=False,
+        proxy_cmd_builder=_make_cmd_builder(proxy),
+    )
+    rc = asyncio.run(run_mixed_soak(cfg))
+    assert rc != 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["qualification_passed"] is False
+    desc_pid = int(desc_pid_file.read_text(encoding="utf-8").strip())
+    # Brief wait for kernel reaper
+    for _ in range(10):
+        try:
+            os.kill(desc_pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            break
+    with pytest.raises(ProcessLookupError):
+        os.kill(desc_pid, 0)
