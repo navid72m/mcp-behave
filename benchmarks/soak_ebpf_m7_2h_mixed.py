@@ -4,11 +4,24 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import deque
+from dataclasses import dataclass, field
+import hashlib
+import importlib.metadata
 import json
 import os
 import platform
+import signal
+import subprocess
+import sys
 import tempfile
 import time
+from typing import Any, Callable
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SRC_DIR = os.path.join(REPO_ROOT, "src")
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
 
 MCP_MIXED_SERVER = """
 import json, os, socket, subprocess, sys, tempfile
@@ -52,8 +65,133 @@ while True:
     sys.stdout.flush()
 """
 
+EXPECTED_TOOLS = ("file_rw", "net_local", "subproc_true")
 
-def _proc_stats(pid: int) -> dict:
+
+@dataclass
+class SoakConfig:
+    """Configuration and explicit deadlines for the mixed soak harness."""
+
+    duration_s: float = 7200.0
+    sample_interval_s: float = 60.0
+    json_out: str = "benchmarks/results/ebpf-experimental/linux_release_qual_soak_2h.json"
+    init_timeout_s: float = 15.0
+    write_timeout_s: float = 5.0
+    rpc_timeout_s: float = 10.0
+    shutdown_timeout_s: float = 10.0
+    collector_ready_timeout_s: float = 10.0
+    stderr_max_lines: int = 200
+    stderr_max_bytes: int = 32768
+    require_collector_pid: bool = True
+    proxy_cmd_builder: Callable[[str, str], list[str]] | None = None
+    find_collector_pid_fn: Callable[[int], int | None] | None = None
+
+
+def _log(msg: str) -> None:
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    print(f"[{ts}] [soak_ebpf_m7_2h_mixed] {msg}", flush=True)
+
+
+def _sha256_file(path: str) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _git_cmd(*args: str) -> str | None:
+    try:
+        out = subprocess.check_output(
+            ["git", *args],
+            cwd=REPO_ROOT,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        )
+        return out.strip()
+    except Exception:
+        return None
+
+
+def _collect_provenance() -> dict[str, Any]:
+    """Collect exact Git commit, source tree, native artifact hashes, dependencies, and environment."""
+    git_commit = _git_cmd("rev-parse", "HEAD") or "unknown"
+    git_tree = _git_cmd("rev-parse", "HEAD^{tree}") or "unknown"
+    git_branch = _git_cmd("rev-parse", "--abbrev-ref", "HEAD") or "unknown"
+    git_status = _git_cmd("status", "--porcelain")
+    git_dirty = bool(git_status) if git_status is not None else None
+
+    key_sources = [
+        "benchmarks/soak_ebpf_m7_2h_mixed.py",
+        "src/mcp_behave/wrap.py",
+        "src/mcp_behave/ebpf/wrap_monitor.py",
+        "src/mcp_behave/ebpf/loader.py",
+        "src/mcp_behave/ebpf/collector.c",
+        "src/mcp_behave/ebpf/bpf/mcp_behave.bpf.c",
+    ]
+    source_hashes = {}
+    for rel in key_sources:
+        abs_p = os.path.join(REPO_ROOT, rel)
+        if os.path.exists(abs_p):
+            source_hashes[rel] = _sha256_file(abs_p)
+
+    native_artifacts: dict[str, Any] = {}
+    ebpf_supported: tuple[bool, str] | None = None
+    try:
+        from mcp_behave.ebpf.loader import find_ebpf_artifacts, is_ebpf_supported
+
+        ebpf_supported = is_ebpf_supported()
+        col_bin, bpf_obj = find_ebpf_artifacts()
+        for label, path in (("collector", col_bin), ("bpf_obj", bpf_obj)):
+            if path:
+                native_artifacts[label] = {"path": path, "sha256": _sha256_file(path)}
+        barrier_path = os.path.join(REPO_ROOT, "src", "mcp_behave", "ebpf", "build", "mcp-behave-ebpf-barrier")
+        if os.path.exists(barrier_path):
+            native_artifacts["barrier"] = {"path": barrier_path, "sha256": _sha256_file(barrier_path)}
+    except Exception as exc:
+        native_artifacts["error"] = repr(exc)
+
+    deps: dict[str, str | None] = {}
+    for pkg in ("mcp-behave", "pytest", "anyio"):
+        try:
+            deps[pkg] = importlib.metadata.version(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            deps[pkg] = None
+
+    return {
+        "git_commit": git_commit,
+        "git_tree": git_tree,
+        "git_branch": git_branch,
+        "git_dirty": git_dirty,
+        "source_hashes": source_hashes,
+        "native_artifacts": native_artifacts,
+        "dependencies": {
+            "python_version": platform.python_version(),
+            "python_executable": sys.executable,
+            "packages": deps,
+        },
+        "environment": {
+            "os": platform.platform(),
+            "system": platform.system(),
+            "kernel": platform.release(),
+            "arch": platform.machine(),
+            "hostname": platform.node(),
+            "uid": os.getuid() if hasattr(os, "getuid") else None,
+            "euid": os.geteuid() if hasattr(os, "geteuid") else None,
+            "ebpf_supported": ebpf_supported[0] if ebpf_supported else None,
+            "ebpf_support_reason": ebpf_supported[1] if ebpf_supported else None,
+        },
+    }
+
+
+def _proc_stats(pid: int) -> dict[str, Any]:
     rss = pss = fds = cpu_s = None
     try:
         with open(f"/proc/{pid}/status") as f:
@@ -103,157 +241,779 @@ def _find_collector_pid(proxy_pid: int) -> int | None:
     return None
 
 
-async def run_mixed_soak(duration_s: int, sample_interval: int, json_out: str):
+@dataclass
+class _StderrCapture:
+    max_lines: int = 200
+    max_bytes: int = 32768
+    lines_total: int = 0
+    bytes_total: int = 0
+    truncated: bool = False
+    _tail: deque[str] = field(init=False)
+    _tail_bytes: int = 0
+
+    def __post_init__(self) -> None:
+        self._tail = deque(maxlen=self.max_lines)
+
+    def feed_chunk(self, chunk: bytes, partial_buf: str) -> str:
+        self.bytes_total += len(chunk)
+        text = partial_buf + chunk.decode("utf-8", errors="replace")
+        parts = text.split("\n")
+        rem = parts.pop()  # incomplete trailing line
+        for line in parts:
+            self._append_line(line)
+        # If a single line without newlines grows huge, flush a bounded slice
+        if len(rem) > 4096:
+            self._append_line(rem[:1024] + "...[line-truncated]")
+            rem = ""
+            self.truncated = True
+        return rem
+
+    def flush_remainder(self, rem: str) -> None:
+        if rem:
+            self._append_line(rem)
+
+    def _append_line(self, line: str) -> None:
+        self.lines_total += 1
+        if len(line) > 1024:
+            line = line[:1024] + "...[truncated]"
+            self.truncated = True
+        if len(self._tail) >= self.max_lines:
+            evicted = self._tail.popleft()
+            self._tail_bytes -= len(evicted.encode("utf-8", errors="replace"))
+            self.truncated = True
+        self._tail.append(line)
+        self._tail_bytes += len(line.encode("utf-8", errors="replace"))
+        while self._tail_bytes > self.max_bytes and len(self._tail) > 1:
+            evicted = self._tail.popleft()
+            self._tail_bytes -= len(evicted.encode("utf-8", errors="replace"))
+            self.truncated = True
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "stderr_lines_total": self.lines_total,
+            "stderr_bytes_total": self.bytes_total,
+            "stderr_truncated": self.truncated,
+            "stderr_tail": list(self._tail),
+        }
+
+
+class _McpRpcClient:
+    """Async JSON-RPC client with explicit deadlines, EOF detection, and bounded stderr draining."""
+
+    def __init__(self, proc: asyncio.subprocess.Process, stderr_cap: _StderrCapture) -> None:
+        self.proc = proc
+        self.stderr_cap = stderr_cap
+        self.pending: dict[int, tuple[asyncio.Future[tuple[dict[str, Any], float]], float]] = {}
+        self.malformed_stdout_count: int = 0
+        self.malformed_stdout_samples: deque[str] = deque(maxlen=20)
+        self.connection_error: BaseException | None = None
+        self.eof_event = asyncio.Event()
+        self._reader_task: asyncio.Task[None] | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._wait_task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        self._reader_task = asyncio.create_task(self._reader_loop(), name="soak-stdout-reader")
+        self._stderr_task = asyncio.create_task(self._stderr_loop(), name="soak-stderr-drain")
+        self._wait_task = asyncio.create_task(self._wait_loop(), name="soak-proc-wait")
+
+    def _reject_all_pending(self, exc: BaseException) -> None:
+        if self.connection_error is None:
+            self.connection_error = exc
+        for rid in list(self.pending.keys()):
+            entry = self.pending.pop(rid, None)
+            if entry is not None:
+                fut, _ = entry
+                if not fut.done():
+                    fut.set_exception(exc)
+
+    async def _stderr_loop(self) -> None:
+        assert self.proc.stderr is not None
+        rem = ""
+        try:
+            while True:
+                chunk = await self.proc.stderr.read(8192)
+                if not chunk:
+                    break
+                rem = self.stderr_cap.feed_chunk(chunk, rem)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.stderr_cap.feed_chunk(f"\n[stderr_drain_error: {exc!r}]\n".encode(), "")
+        finally:
+            self.stderr_cap.flush_remainder(rem)
+
+    async def _wait_loop(self) -> None:
+        try:
+            rc = await self.proc.wait()
+            if self.pending:
+                self._reject_all_pending(ConnectionError(f"Proxy exited with returncode={rc}"))
+        except asyncio.CancelledError:
+            raise
+
+    async def _reader_loop(self) -> None:
+        assert self.proc.stdout is not None
+        try:
+            while True:
+                try:
+                    line = await self.proc.stdout.readline()
+                except (ValueError, asyncio.LimitOverrunError) as exc:
+                    self.malformed_stdout_count += 1
+                    self.malformed_stdout_samples.append(f"<overrun: {exc!r}>")
+                    self._reject_all_pending(ConnectionError(f"Stdout line limit exceeded: {exc!r}"))
+                    break
+                if not line:
+                    self.eof_event.set()
+                    if self.proc.returncode is None:
+                        try:
+                            await asyncio.wait_for(self.proc.wait(), timeout=0.5)
+                        except asyncio.TimeoutError:
+                            pass
+                    self._reject_all_pending(
+                        ConnectionError(f"Proxy stdout closed (EOF), returncode={self.proc.returncode}")
+                    )
+                    break
+
+                raw_text = line.decode("utf-8", errors="replace").strip()
+                if not raw_text:
+                    continue
+                try:
+                    msg = json.loads(raw_text)
+                except json.JSONDecodeError as exc:
+                    self.malformed_stdout_count += 1
+                    self.malformed_stdout_samples.append(raw_text[:256])
+                    # Cannot correlate id; fail fast if any RPC is waiting? No, mark malformed and let RPCs or qualification fail.
+                    continue
+
+                if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+                    self.malformed_stdout_count += 1
+                    self.malformed_stdout_samples.append(raw_text[:256])
+                    rid = msg.get("id") if isinstance(msg, dict) else None
+                    if isinstance(rid, int) and rid in self.pending:
+                        fut, _ = self.pending.pop(rid)
+                        if not fut.done():
+                            fut.set_exception(ValueError(f"Malformed JSON-RPC message for id={rid}"))
+                    continue
+
+                rid = msg.get("id")
+                if isinstance(rid, int) and rid in self.pending:
+                    fut, sent_t0 = self.pending.pop(rid)
+                    if not fut.done():
+                        lat_ms = (time.perf_counter() - sent_t0) * 1000.0
+                        fut.set_result((msg, lat_ms))
+        except asyncio.CancelledError:
+            self._reject_all_pending(asyncio.CancelledError("Reader cancelled"))
+            raise
+        except Exception as exc:
+            self._reject_all_pending(ConnectionError(f"Stdout reader error: {exc!r}"))
+        finally:
+            self.eof_event.set()
+            if self.pending:
+                self._reject_all_pending(
+                    ConnectionError(f"Reader loop exited unexpectedly, returncode={self.proc.returncode}")
+                )
+
+    async def rpc(self, req: dict[str, Any], *, timeout_s: float, write_timeout_s: float) -> tuple[dict[str, Any], float]:
+        if self.connection_error is not None:
+            raise self.connection_error
+        if self.proc.returncode is not None:
+            raise ConnectionError(f"Proxy already exited with returncode={self.proc.returncode}")
+        assert self.proc.stdin is not None
+
+        rid = int(req["id"])
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[tuple[dict[str, Any], float]] = loop.create_future()
+        sent_t0 = time.perf_counter()
+        self.pending[rid] = (fut, sent_t0)
+        try:
+            payload = (json.dumps(req) + "\n").encode("utf-8")
+            self.proc.stdin.write(payload)
+            await asyncio.wait_for(self.proc.stdin.drain(), timeout=write_timeout_s)
+            return await asyncio.wait_for(fut, timeout=timeout_s)
+        except asyncio.TimeoutError as exc:
+            raise TimeoutError(f"RPC id={rid} method={req.get('method')} timed out after {timeout_s}s") from exc
+        except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+            raise ConnectionError(f"RPC write failed for id={rid}: {exc!r}") from exc
+        finally:
+            self.pending.pop(rid, None)
+
+    async def notify(self, msg: dict[str, Any], *, write_timeout_s: float) -> None:
+        if self.connection_error is not None:
+            raise self.connection_error
+        if self.proc.returncode is not None:
+            raise ConnectionError(f"Proxy already exited with returncode={self.proc.returncode}")
+        assert self.proc.stdin is not None
+        try:
+            self.proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
+            await asyncio.wait_for(self.proc.stdin.drain(), timeout=write_timeout_s)
+        except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+            raise ConnectionError(f"Notification write failed: {exc!r}") from exc
+
+    async def close_tasks(self) -> None:
+        tasks = [t for t in (self._reader_task, self._stderr_task, self._wait_task) if t is not None]
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _validate_initialize_response(resp: dict[str, Any]) -> str | None:
+    if "error" in resp:
+        return f"initialize returned JSON-RPC error: {resp['error']}"
+    res = resp.get("result")
+    if not isinstance(res, dict):
+        return "initialize missing valid result object"
+    if not res.get("protocolVersion") or not isinstance(res.get("capabilities"), dict):
+        return "initialize result missing protocolVersion or capabilities"
+    return None
+
+
+def _validate_tools_list_response(resp: dict[str, Any]) -> str | None:
+    if "error" in resp:
+        return f"tools/list returned JSON-RPC error: {resp['error']}"
+    res = resp.get("result")
+    if not isinstance(res, dict) or not isinstance(res.get("tools"), list):
+        return "tools/list missing valid tools list"
+    names = {t.get("name") for t in res["tools"] if isinstance(t, dict)}
+    missing = [t for t in EXPECTED_TOOLS if t not in names]
+    if missing:
+        return f"tools/list missing expected tools: {missing}"
+    return None
+
+
+def _check_tool_call_response(resp: dict[str, Any], tool_name: str) -> str | None:
+    if "error" in resp:
+        return f"tool {tool_name} JSON-RPC error: {resp['error']}"
+    res = resp.get("result")
+    if not isinstance(res, dict):
+        return f"tool {tool_name} missing valid result object"
+    if res.get("isError") is True:
+        return f"tool {tool_name} returned MCP isError=true"
+    return None
+
+
+def _read_session_events(state_dir: str) -> tuple[list[dict[str, Any]], int]:
+    sess_dir = os.path.join(state_dir, "sessions")
+    events: list[dict[str, Any]] = []
+    malformed = 0
+    if not os.path.isdir(sess_dir):
+        return events, malformed
+    for fn in sorted(os.listdir(sess_dir)):
+        if not fn.endswith(".jsonl"):
+            continue
+        with open(os.path.join(sess_dir, fn), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict):
+                        events.append(obj)
+                    else:
+                        malformed += 1
+                except json.JSONDecodeError:
+                    malformed += 1
+    return events, malformed
+
+
+def _write_report(json_out: str, doc: dict[str, Any]) -> None:
+    out_dir = os.path.dirname(os.path.abspath(json_out))
+    os.makedirs(out_dir, exist_ok=True)
+    with open(json_out, "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=2)
+
+
+async def _terminate_proc(proc: asyncio.subprocess.Process | None) -> None:
+    if proc is None or proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=2.0)
+        return
+    except asyncio.TimeoutError:
+        pass
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=2.0)
+    except asyncio.TimeoutError:
+        pass
+
+
+async def run_mixed_soak(config: SoakConfig) -> int:
+    """Run the mixed-workload soak harness, always preserving diagnostics and returning exit code."""
+    provenance = _collect_provenance()
+    find_collector = config.find_collector_pid_fn or _find_collector_pid
+    _log(
+        f"Starting mixed soak: duration={config.duration_s}s sample_interval={config.sample_interval_s}s "
+        f"commit={provenance['git_commit'][:12]} os={provenance['environment']['system']} "
+        f"ebpf_supported={provenance['environment']['ebpf_supported']}"
+    )
+
+    failure_reasons: list[str] = []
+    failure_stage: str | None = None
+    ok_calls = 0
+    err_calls = 0
+    rpc_errors: deque[dict[str, Any]] = deque(maxlen=50)
+    collector_events: list[dict[str, Any]] = []
+    samples: list[dict[str, Any]] = []
+    win_lats: list[float] = []
+    actual_elapsed_s = 0.0
+    t0: float | None = None
+    stderr_cap = _StderrCapture(max_lines=config.stderr_max_lines, max_bytes=config.stderr_max_bytes)
+
+    proc: asyncio.subprocess.Process | None = None
+    client: _McpRpcClient | None = None
+    events: list[dict[str, Any]] = []
+    malformed_jsonl = 0
+    seen_event_count = 0
+    initial_collector_pid: int | None = None
+    collector_coverage_gap = False
+    sig_received: str | None = None
+    exit_code = 1
+
+    loop = asyncio.get_running_loop()
+    main_task = asyncio.current_task()
+
+    def _on_signal(sig_name: str) -> None:
+        nonlocal sig_received
+        if sig_received is None:
+            sig_received = sig_name
+            _log(f"Received {sig_name}; initiating cleanup")
+            if main_task is not None and not main_task.done():
+                main_task.cancel()
+
+    registered_sigs: list[signal.Signals] = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _on_signal, sig.name)
+            registered_sigs.append(sig)
+        except (NotImplementedError, RuntimeError):
+            pass
+
     with tempfile.TemporaryDirectory(prefix="mcpb_mixed_soak_") as td:
         srv_path = os.path.join(td, "mixed_srv.py")
         state_dir = os.path.join(td, "state")
-        with open(srv_path, "w") as f:
+        os.makedirs(state_dir, exist_ok=True)
+        with open(srv_path, "w", encoding="utf-8") as f:
             f.write(MCP_MIXED_SERVER)
 
-        env = dict(os.environ, PYTHONPATH=os.path.abspath("src"))
-        proc = await asyncio.create_subprocess_exec(
-            os.sys.executable, "-m", "mcp_behave.cli",
-            "wrap", "--tracer", "ebpf", "--no-reverify", "--state-dir", state_dir, "--server-id", "m7-mixed-soak",
-            "--", os.sys.executable, srv_path,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env=env, limit=1024 * 1024,
-        )
-        assert proc.stdin and proc.stdout
+        if config.proxy_cmd_builder is not None:
+            cmd = config.proxy_cmd_builder(state_dir, srv_path)
+        else:
+            cmd = [
+                sys.executable,
+                "-m",
+                "mcp_behave.cli",
+                "wrap",
+                "--tracer",
+                "ebpf",
+                "--no-reverify",
+                "--state-dir",
+                state_dir,
+                "--server-id",
+                "m7-mixed-soak",
+                "--",
+                sys.executable,
+                srv_path,
+            ]
 
-        pending: dict[int, asyncio.Future] = {}
+        env = dict(os.environ, PYTHONPATH=SRC_DIR)
+        try:
+            failure_stage = "startup"
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+                limit=1024 * 1024,
+            )
+            assert proc.stdin and proc.stdout and proc.stderr
+            client = _McpRpcClient(proc, stderr_cap)
+            client.start()
 
-        async def reader_loop():
-            while True:
-                line = await proc.stdout.readline()
-                if not line:
+            # 1. MCP initialize & tools/list with explicit init deadline
+            failure_stage = "initialize"
+            init_deadline = time.monotonic() + config.init_timeout_s
+            init_resp, _ = await client.rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "s", "version": "1"}},
+                },
+                timeout_s=max(0.1, init_deadline - time.monotonic()),
+                write_timeout_s=config.write_timeout_s,
+            )
+            init_err = _validate_initialize_response(init_resp)
+            if init_err:
+                raise RuntimeError(init_err)
+
+            await client.notify(
+                {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+                write_timeout_s=config.write_timeout_s,
+            )
+
+            failure_stage = "tools_list"
+            tl_resp, _ = await client.rpc(
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+                timeout_s=max(0.1, init_deadline - time.monotonic()),
+                write_timeout_s=config.write_timeout_s,
+            )
+            tl_err = _validate_tools_list_response(tl_resp)
+            if tl_err:
+                raise RuntimeError(tl_err)
+
+            # 2. Verify eBPF collector readiness BEFORE starting endurance timer
+            failure_stage = "collector_readiness"
+            ready_deadline = time.monotonic() + config.collector_ready_timeout_s
+            collector_ready = False
+            while time.monotonic() < ready_deadline:
+                if proc.returncode is not None:
+                    raise ConnectionError(f"Proxy exited during collector readiness check (rc={proc.returncode})")
+                evts, _ = _read_session_events(state_dir)
+                os_tr = [e for e in evts if e.get("kind") == "os_tracing"]
+                active_ok = any(
+                    isinstance(e.get("payload"), dict) and e["payload"].get("status") == "active"
+                    for e in os_tr
+                )
+                cpid = find_collector(proc.pid)
+                if active_ok and (not config.require_collector_pid or cpid is not None):
+                    initial_collector_pid = cpid
+                    collector_ready = True
+                    seen_event_count = len(evts)
                     break
+                await asyncio.sleep(0.05)
+
+            if not collector_ready:
+                raise TimeoutError(
+                    f"eBPF collector readiness not verified within {config.collector_ready_timeout_s}s"
+                )
+
+            _log(
+                f"Initialization and collector readiness verified (collector_pid={initial_collector_pid}); "
+                f"starting {config.duration_s}s endurance timer"
+            )
+
+            # 3. Workload loop
+            failure_stage = "workload"
+            t0 = time.monotonic()
+            next_sample = t0
+            req_id = 10
+            cycle = 0
+            last_collector_pid = initial_collector_pid
+
+            def _record_call_result(resp: dict[str, Any], lat_ms: float, tool_name: str) -> None:
+                nonlocal ok_calls, err_calls
+                win_lats.append(lat_ms)
+                err = _check_tool_call_response(resp, tool_name)
+                if err is None:
+                    ok_calls += 1
+                else:
+                    err_calls += 1
+                    rpc_errors.append({"tool": tool_name, "error": err})
+
+            def _check_collector_health() -> int | None:
+                nonlocal collector_coverage_gap, last_collector_pid, seen_event_count
+                assert proc is not None
+                cpid = find_collector(proc.pid)
+                if initial_collector_pid is not None:
+                    if cpid is None and last_collector_pid is not None:
+                        collector_coverage_gap = True
+                        collector_events.append({
+                            "elapsed_s": round(time.monotonic() - t0, 3) if t0 else 0.0,
+                            "event": "collector_disappeared",
+                            "previous_pid": last_collector_pid,
+                        })
+                        last_collector_pid = None
+                    elif cpid is not None and last_collector_pid is None:
+                        collector_coverage_gap = True
+                        collector_events.append({
+                            "elapsed_s": round(time.monotonic() - t0, 3) if t0 else 0.0,
+                            "event": "collector_recovered",
+                            "new_pid": cpid,
+                        })
+                        last_collector_pid = cpid
+                    elif cpid is not None and cpid != last_collector_pid:
+                        collector_coverage_gap = True
+                        collector_events.append({
+                            "elapsed_s": round(time.monotonic() - t0, 3) if t0 else 0.0,
+                            "event": "collector_pid_changed",
+                            "previous_pid": last_collector_pid,
+                            "new_pid": cpid,
+                        })
+                        last_collector_pid = cpid
+
+                evts, _ = _read_session_events(state_dir)
+                if len(evts) > seen_event_count:
+                    for e in evts[seen_event_count:]:
+                        kind = e.get("kind")
+                        payload = e.get("payload") if isinstance(e.get("payload"), dict) else {}
+                        if kind == "blind_spot":
+                            collector_coverage_gap = True
+                            collector_events.append({
+                                "elapsed_s": round(time.monotonic() - t0, 3) if t0 else 0.0,
+                                "event": "blind_spot",
+                                "payload": payload,
+                            })
+                        elif kind == "os_tracing":
+                            st = payload.get("status")
+                            ls = payload.get("loss_status")
+                            if st not in (None, "active") or payload.get("historical_coverage_degraded") is True or ls not in (None, "known_zero"):
+                                collector_coverage_gap = True
+                                collector_events.append({
+                                    "elapsed_s": round(time.monotonic() - t0, 3) if t0 else 0.0,
+                                    "event": "os_tracing_degraded",
+                                    "payload": payload,
+                                })
+                    seen_event_count = len(evts)
+                return cpid
+
+            while time.monotonic() - t0 < config.duration_s:
+                cycle += 1
+                for tool in ("file_rw", "net_local"):
+                    req_id += 1
+                    r, lat_ms = await client.rpc(
+                        {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": tool, "arguments": {}}},
+                        timeout_s=config.rpc_timeout_s,
+                        write_timeout_s=config.write_timeout_s,
+                    )
+                    _record_call_result(r, lat_ms, tool)
+
+                # 4-way concurrent burst: record individual RPC latencies
+                burst_coros = []
+                for _ in range(4):
+                    req_id += 1
+                    burst_coros.append(
+                        client.rpc(
+                            {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "file_rw", "arguments": {}}},
+                            timeout_s=config.rpc_timeout_s,
+                            write_timeout_s=config.write_timeout_s,
+                        )
+                    )
+                for r, lat_ms in await asyncio.gather(*burst_coros):
+                    _record_call_result(r, lat_ms, "file_rw")
+
+                if cycle % 5 == 0:
+                    req_id += 1
+                    r, lat_ms = await client.rpc(
+                        {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "subproc_true", "arguments": {}}},
+                        timeout_s=config.rpc_timeout_s,
+                        write_timeout_s=config.write_timeout_s,
+                    )
+                    _record_call_result(r, lat_ms, "subproc_true")
+                    await asyncio.sleep(0.05)
+
+                cpid = _check_collector_health()
+
+                now = time.monotonic()
+                if now >= next_sample:
+                    pm = _proc_stats(proc.pid)
+                    cm = _proc_stats(cpid) if cpid else {"rss_kib": None, "pss_kib": None, "fds": None, "cpu_s": None}
+                    win_lats.sort()
+                    n = len(win_lats)
+                    sample = {
+                        "elapsed_s": round(now - t0, 3),
+                        "ok_calls": ok_calls,
+                        "err_calls": err_calls,
+                        "collector_pid": cpid,
+                        "collector_coverage_gap": collector_coverage_gap,
+                        "proxy": pm,
+                        "collector": cm,
+                        "win_p50_ms": round(win_lats[n // 2], 3) if n else None,
+                        "win_p95_ms": round(win_lats[min(n - 1, int(n * 0.95))], 3) if n else None,
+                    }
+                    samples.append(sample)
+                    _log(
+                        f"progress elapsed={sample['elapsed_s']}s ok={ok_calls} err={err_calls} "
+                        f"p50={sample['win_p50_ms']}ms p95={sample['win_p95_ms']}ms "
+                        f"collector_pid={cpid} gap={collector_coverage_gap}"
+                    )
+                    win_lats.clear()
+                    next_sample = now + config.sample_interval_s
+
+                await asyncio.sleep(0.01)
+
+            actual_elapsed_s = time.monotonic() - t0
+
+            # 4. Graceful shutdown with explicit deadline
+            failure_stage = "shutdown"
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                rc = await asyncio.wait_for(proc.wait(), timeout=config.shutdown_timeout_s)
+            except asyncio.TimeoutError:
+                failure_reasons.append(f"Proxy shutdown timed out after {config.shutdown_timeout_s}s")
+                await _terminate_proc(proc)
+                rc = proc.returncode
+
+            if client._reader_task:
                 try:
-                    msg = json.loads(line)
-                    rid = msg.get("id")
-                    if rid in pending and not pending[rid].done():
-                        pending[rid].set_result(msg)
+                    await asyncio.wait_for(client._reader_task, timeout=2.0)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    pass
+            if client._stderr_task:
+                try:
+                    await asyncio.wait_for(client._stderr_task, timeout=2.0)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    pass
+
+            if rc != 0:
+                failure_reasons.append(f"Proxy exited with non-zero returncode={rc}")
+
+            # 5. Final telemetry reconciliation
+            failure_stage = "telemetry_reconciliation"
+            events, malformed_jsonl = _read_session_events(state_dir)
+            if malformed_jsonl > 0:
+                failure_reasons.append(f"Session JSONL contained {malformed_jsonl} malformed lines")
+
+            end_evts = [e for e in events if e.get("kind") == "session_end"]
+            os_tr = [e for e in events if e.get("kind") == "os_tracing"]
+
+            if not end_evts:
+                failure_reasons.append("Missing session_end event in session telemetry")
+            else:
+                end_p = end_evts[-1].get("payload") or {}
+                if end_p.get("exit_code") != 0:
+                    failure_reasons.append(f"session_end exit_code={end_p.get('exit_code')} (expected 0)")
+                if end_p.get("os_tracing_final") != "active":
+                    failure_reasons.append(f"session_end os_tracing_final={end_p.get('os_tracing_final')} (expected 'active')")
+                if end_p.get("dropped_records", 0) != 0:
+                    failure_reasons.append(f"session_end dropped_records={end_p.get('dropped_records')} (expected 0)")
+
+            if not os_tr:
+                failure_reasons.append("Missing os_tracing events in session telemetry")
+            else:
+                final_tr = os_tr[-1].get("payload") or {}
+                if final_tr.get("historical_coverage_degraded") is True:
+                    failure_reasons.append("Final os_tracing reports historical_coverage_degraded=True")
+                if "shutdown_reconciled" in final_tr and final_tr["shutdown_reconciled"] is not True:
+                    failure_reasons.append(f"Final os_tracing shutdown_reconciled={final_tr['shutdown_reconciled']}")
+                if "loss_status" in final_tr and final_tr["loss_status"] != "known_zero":
+                    failure_reasons.append(f"Final os_tracing loss_status={final_tr['loss_status']}")
+                if "events_received" in final_tr and int(final_tr.get("events_received") or 0) <= 0:
+                    failure_reasons.append(f"Final os_tracing events_received={final_tr.get('events_received')} (expected > 0)")
+
+            if ok_calls <= 0:
+                failure_reasons.append("No successful RPC tool calls recorded")
+            if err_calls > 0:
+                failure_reasons.append(f"Recorded {err_calls} failed RPC/tool calls")
+            if client.malformed_stdout_count > 0:
+                failure_reasons.append(f"Received {client.malformed_stdout_count} malformed JSON-RPC stdout messages")
+            if collector_coverage_gap:
+                failure_reasons.append("Collector coverage gap or disappearance detected during workload")
+
+            if not failure_reasons:
+                failure_stage = None
+                exit_code = 0
+
+        except asyncio.CancelledError:
+            if t0 is not None:
+                actual_elapsed_s = time.monotonic() - t0
+            if sig_received:
+                failure_stage = "signal"
+                failure_reasons.append(f"Terminated by signal {sig_received}")
+                exit_code = 130 if sig_received == "SIGINT" else 143
+            else:
+                failure_stage = "cancelled"
+                failure_reasons.append("Soak task cancelled")
+                exit_code = 1
+        except Exception as exc:
+            if t0 is not None:
+                actual_elapsed_s = time.monotonic() - t0
+            failure_reasons.append(f"{failure_stage}: {exc!r}")
+            exit_code = 1
+        finally:
+            for sig in registered_sigs:
+                try:
+                    loop.remove_signal_handler(sig)
+                except Exception:
+                    pass
+            if client is not None:
+                await client.close_tasks()
+            await _terminate_proc(proc)
+            if not events:
+                try:
+                    events, malformed_jsonl = _read_session_events(state_dir)
                 except Exception:
                     pass
 
-        rtask = asyncio.create_task(reader_loop())
+            end_evts = [e for e in events if e.get("kind") == "session_end"]
+            os_tr = [e for e in events if e.get("kind") == "os_tracing"]
+            qualification_passed = len(failure_reasons) == 0 and exit_code == 0
 
-        async def rpc(req: dict):
-            rid = req["id"]
-            fut = asyncio.get_running_loop().create_future()
-            pending[rid] = fut
-            proc.stdin.write((json.dumps(req) + "\n").encode())
-            await proc.stdin.drain()
-            res = await fut
-            pending.pop(rid, None)
-            return res
+            doc: dict[str, Any] = {
+                "qualification_passed": qualification_passed,
+                "failure_stage": failure_stage,
+                "failure_reasons": failure_reasons,
+                "provenance": provenance,
+                "environment": provenance["environment"],
+                "requested_duration_s": config.duration_s,
+                "duration_s": config.duration_s,
+                "actual_elapsed_s": round(actual_elapsed_s, 3),
+                "ok_calls": ok_calls,
+                "err_calls": err_calls,
+                "total_events": len(events),
+                "os_tracing_final": os_tr[-1]["payload"] if os_tr else None,
+                "session_end": end_evts[-1]["payload"] if end_evts else None,
+                "diagnostics": {
+                    "proxy_returncode": proc.returncode if proc is not None else None,
+                    **stderr_cap.summary(),
+                    "malformed_stdout_count": client.malformed_stdout_count if client is not None else 0,
+                    "malformed_stdout_samples": list(client.malformed_stdout_samples) if client is not None else [],
+                    "malformed_jsonl_count": malformed_jsonl,
+                    "rpc_errors": list(rpc_errors),
+                    "collector_events": collector_events,
+                },
+                "samples": samples,
+            }
+            _write_report(config.json_out, doc)
+            _log(
+                f"Finished qualification_passed={qualification_passed} exit_code={exit_code} "
+                f"actual_elapsed={doc['actual_elapsed_s']}s ok={ok_calls} err={err_calls} "
+                f"reasons={failure_reasons}"
+            )
+            print(json.dumps({k: v for k, v in doc.items() if k != "samples"}, indent=2), flush=True)
 
-        await rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "s", "version": "1"}}})
-        proc.stdin.write((json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}) + "\n").encode())
-        await proc.stdin.drain()
-        await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-
-        t0 = time.monotonic()
-        next_sample = t0
-        req_id = 10
-        ok_calls = err_calls = 0
-        win_lats = []
-        samples = []
-        cycle = 0
-
-        while time.monotonic() - t0 < duration_s:
-            cycle += 1
-            # Mixed workload: file_rw, net_local, concurrent burst, subproc_true, brief idle
-            for tool in ("file_rw", "net_local"):
-                req_id += 1
-                c0 = time.perf_counter()
-                r = await rpc({"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": tool, "arguments": {}}})
-                win_lats.append((time.perf_counter() - c0) * 1000.0)
-                if "result" in r:
-                    ok_calls += 1
-                else:
-                    err_calls += 1
-
-            # 4-way concurrent burst
-            burst_futs = []
-            for _ in range(4):
-                req_id += 1
-                burst_futs.append(rpc({"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "file_rw", "arguments": {}}}))
-            c0 = time.perf_counter()
-            for r in await asyncio.gather(*burst_futs):
-                if "result" in r:
-                    ok_calls += 1
-                else:
-                    err_calls += 1
-            win_lats.append((time.perf_counter() - c0) * 1000.0)
-
-            if cycle % 5 == 0:
-                req_id += 1
-                r = await rpc({"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "subproc_true", "arguments": {}}})
-                if "result" in r:
-                    ok_calls += 1
-                else:
-                    err_calls += 1
-                await asyncio.sleep(0.2)  # Idle/active transition
-
-            now = time.monotonic()
-            if now >= next_sample:
-                pm = _proc_stats(proc.pid)
-                cpid = _find_collector_pid(proc.pid)
-                cm = _proc_stats(cpid) if cpid else {"rss_kib": None, "pss_kib": None, "fds": None, "cpu_s": None}
-                win_lats.sort()
-                n = len(win_lats)
-                samples.append({
-                    "elapsed_s": round(now - t0, 1),
-                    "ok_calls": ok_calls,
-                    "err_calls": err_calls,
-                    "proxy": pm,
-                    "collector": cm,
-                    "win_p50_ms": round(win_lats[n // 2], 3) if n else None,
-                    "win_p95_ms": round(win_lats[int(n * 0.95)], 3) if n else None,
-                })
-                win_lats.clear()
-                next_sample = now + sample_interval
-            await asyncio.sleep(0.02)
-
-        proc.stdin.close()
-        rc = await proc.wait()
-        await rtask
-        assert rc == 0
-
-        sess_dir = os.path.join(state_dir, "sessions")
-        events = []
-        for fn in os.listdir(sess_dir):
-            if fn.endswith(".jsonl"):
-                with open(os.path.join(sess_dir, fn)) as f:
-                    for l in f:
-                        if l.strip():
-                            events.append(json.loads(l))
-        end_evts = [e for e in events if e.get("kind") == "session_end"]
-        os_tr = [e for e in events if e.get("kind") == "os_tracing"]
-        doc = {
-            "environment": {"os": platform.platform(), "kernel": platform.release(), "arch": platform.machine()},
-            "duration_s": duration_s,
-            "ok_calls": ok_calls,
-            "err_calls": err_calls,
-            "total_events": len(events),
-            "os_tracing_final": os_tr[-1]["payload"] if os_tr else None,
-            "session_end": end_evts[0]["payload"] if end_evts else None,
-            "samples": samples,
-        }
-        os.makedirs(os.path.dirname(json_out), exist_ok=True)
-        with open(json_out, "w") as f:
-            json.dump(doc, f, indent=2)
-        print(json.dumps({k: v for k, v in doc.items() if k != "samples"}, indent=2))
+    return exit_code
 
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--duration", type=int, default=7200)
-    p.add_argument("--sample-interval", type=int, default=60)
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="2-hour mixed-workload eBPF operational endurance soak harness")
+    p.add_argument("--duration", type=float, default=7200.0)
+    p.add_argument("--sample-interval", type=float, default=60.0)
     p.add_argument("--json-out", default="benchmarks/results/ebpf-experimental/linux_release_qual_soak_2h.json")
-    a = p.parse_args()
-    asyncio.run(run_mixed_soak(a.duration, a.sample_interval, a.json_out))
+    p.add_argument("--init-timeout", type=float, default=15.0)
+    p.add_argument("--write-timeout", type=float, default=5.0)
+    p.add_argument("--rpc-timeout", type=float, default=10.0)
+    p.add_argument("--shutdown-timeout", type=float, default=10.0)
+    p.add_argument("--collector-ready-timeout", type=float, default=10.0)
+    a = p.parse_args(argv)
+    cfg = SoakConfig(
+        duration_s=a.duration,
+        sample_interval_s=a.sample_interval,
+        json_out=a.json_out,
+        init_timeout_s=a.init_timeout,
+        write_timeout_s=a.write_timeout,
+        rpc_timeout_s=a.rpc_timeout,
+        shutdown_timeout_s=a.shutdown_timeout,
+        collector_ready_timeout_s=a.collector_ready_timeout,
+    )
+    try:
+        return asyncio.run(run_mixed_soak(cfg))
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
