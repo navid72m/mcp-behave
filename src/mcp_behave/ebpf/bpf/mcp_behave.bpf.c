@@ -117,7 +117,9 @@ static __always_inline __u64 task_leader_boot_ns(struct task_struct *task) {
 static __always_inline bool is_task_enrolled(struct task_struct *task, __u32 tgid) {
     __u32 zero = 0;
     struct enroll_config *cfg = bpf_map_lookup_elem(&enroll_cfg, &zero);
-    if (!cfg || cfg->enrolled != 1) {
+    /* Pair the state read with the atomic publication after map insertion. */
+    if (!cfg || __sync_val_compare_and_swap(&cfg->enrolled, ENROLL_STATE_COMPLETE,
+                                           ENROLL_STATE_COMPLETE) != ENROLL_STATE_COMPLETE) {
         return false;
     }
     __u64 *expected_boot = bpf_map_lookup_elem(&target_pids, &tgid);
@@ -225,7 +227,9 @@ int handle_process_exit(struct trace_event_raw_sched_process_template *ctx) {
         return 0;
     }
 
-    bpf_map_delete_elem(&target_pids, &tgid);
+    if (bpf_map_delete_elem(&target_pids, &tgid) != 0) {
+        return 0;
+    }
 
     struct mcp_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
     if (!evt) {
@@ -282,8 +286,8 @@ int handle_sys_enter_openat(struct trace_event_raw_sys_enter *ctx) {
         return 0;
     }
 
-    if (cfg->enrolled == 0) {
-        /* One-shot authenticated barrier enrollment */
+    if (cfg->enrolled == ENROLL_STATE_UNENROLLED) {
+        /* One-shot transactional authenticated barrier enrollment */
         __u32 uid = (__u32)bpf_get_current_uid_gid();
         if (uid != cfg->expected_uid) {
             return 0;
@@ -316,28 +320,40 @@ int handle_sys_enter_openat(struct trace_event_raw_sys_enter *ctx) {
             return 0;
         }
 
-        /* Atomic one-shot enrollment transition (64-bit BPF_CMPXCHG) */
-        if (!__sync_bool_compare_and_swap(&cfg->enrolled, 0ULL, 1ULL)) {
+        /* Phase 1: Claim enrollment slot (unenrolled -> claiming) */
+        if (!__sync_bool_compare_and_swap(&cfg->enrolled, ENROLL_STATE_UNENROLLED, ENROLL_STATE_CLAIMING)) {
             return 0;
         }
 
+        /* Phase 2: Register exact group_leader->start_boottime */
         struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
         __u64 boot_ns = task_leader_boot_ns(task);
-        if (boot_ns == 0 || bpf_map_update_elem(&target_pids, &tgid, &boot_ns, BPF_ANY) != 0) {
+        if (boot_ns == 0 || bpf_map_update_elem(&target_pids, &tgid, &boot_ns, BPF_NOEXIST) != 0) {
             inc_stat(MCP_STAT_MAP_INSERT_FAILS);
+            bpf_map_delete_elem(&target_pids, &tgid);
+            __sync_lock_test_and_set(&cfg->enrolled, ENROLL_STATE_FAILED);
             return 0;
         }
 
+        /* Phase 3: Reserve control event BEFORE committing ENROLL_STATE_COMPLETE */
         struct mcp_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
         if (!evt) {
             inc_stat(MCP_STAT_RINGBUF_DROPS);
+            bpf_map_delete_elem(&target_pids, &tgid);
+            __sync_lock_test_and_set(&cfg->enrolled, ENROLL_STATE_FAILED);
             return 0;
         }
         __builtin_memset(evt, 0, sizeof(*evt));
         init_event_common(evt, MCP_EVENT_ENROLLED, pid_tgid);
         evt->pid = cfg->expected_tgid;
         evt->tid = cfg->expected_tgid;
+        evt->ppid = tgid; /* Initial namespace membership key for native rollback. */
+        /* Control records carry the enrolled leader's exact boot time in this slot. */
+        evt->timestamp_ns = boot_ns;
         evt->attempt = 0;
+
+        /* Commit enrollment only after both map insert and ringbuf reservation succeed */
+        __sync_lock_test_and_set(&cfg->enrolled, ENROLL_STATE_COMPLETE);
         bpf_ringbuf_submit(evt, 0);
         return 0;
     }

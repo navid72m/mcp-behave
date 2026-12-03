@@ -9,6 +9,12 @@
 #define MAX_PATH_LEN  256
 #define ENROLL_PATH_LEN 64
 
+/* Transactional enrollment states for enroll_config.enrolled */
+#define ENROLL_STATE_UNENROLLED 0ULL
+#define ENROLL_STATE_CLAIMING   1ULL
+#define ENROLL_STATE_COMPLETE   2ULL
+#define ENROLL_STATE_FAILED     3ULL
+
 /* Event types */
 enum mcp_event_type {
     MCP_EVENT_EXEC     = 1,

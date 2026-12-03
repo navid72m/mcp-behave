@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import secrets
+import select
 import shutil
 import signal
 import subprocess
@@ -26,89 +27,6 @@ from mcp_behave.ebpf import (
 )
 
 
-def _closure_line(
-    *,
-    session_id: str = "s_test",
-    generation_id: int = 1,
-    enrolled: bool = True,
-    producer_quiesced: bool = True,
-    rx: int = 0,
-    deliv: int = 0,
-    ctrl: int = 0,
-    rb_drops: int = 0,
-    map_fails: int = 0,
-    inflight: int = 0,
-    invalid: int = 0,
-    write_errs: int = 0,
-    stats_ok: bool = True,
-    drain_ok: bool = True,
-    collector_error: str | None = None,
-) -> bytes:
-    return (
-        json.dumps(
-            {
-                "record_type": "collector_closure",
-                "schema_version": 1,
-                "session_id": session_id,
-                "generation_id": generation_id,
-                "phase": "closed",
-                "enrolled": enrolled,
-                "producer_quiesced": producer_quiesced,
-                "native_events_received": rx,
-                "native_events_delivered": deliv,
-                "native_control_events_delivered": ctrl,
-                "native_ringbuf_drops": rb_drops,
-                "native_map_insert_fails": map_fails,
-                "native_inflight_drops": inflight,
-                "native_invalid_records": invalid,
-                "native_write_errors": write_errs,
-                "stats_ok": stats_ok,
-                "drain_ok": drain_ok,
-                "collector_error": collector_error,
-            }
-        ).encode()
-        + b"\n"
-    )
-
-
-class _FakeStream:
-    def __init__(self, lines: list[bytes], stop_ev: asyncio.Event | None = None, hang_eof: bool = False):
-        self._lines = list(lines)
-        self._stop_ev = stop_ev
-        self._hang_eof = hang_eof
-
-    async def readline(self) -> bytes:
-        if self._lines:
-            return self._lines.pop(0)
-        if self._hang_eof:
-            await asyncio.sleep(60.0)
-            return b""
-        if self._stop_ev is not None:
-            await self._stop_ev.wait()
-        return b""
-
-
-class _FakeProc:
-    def __init__(self, stdout_lines: list[bytes], stderr_lines: list[bytes], *, hang_stdout_eof: bool = False):
-        self.returncode: int | None = None
-        self._stop_ev = asyncio.Event()
-        self.stdout = _FakeStream(stdout_lines, self._stop_ev, hang_eof=hang_stdout_eof)
-        self.stderr = _FakeStream(stderr_lines, self._stop_ev)
-
-    def send_signal(self, sig: int) -> None:
-        self.returncode = 0
-        self._stop_ev.set()
-
-    def kill(self) -> None:
-        self.returncode = -9
-        self._stop_ev.set()
-
-    async def wait(self) -> int:
-        if self.returncode is None:
-            self.returncode = 0
-        return self.returncode
-
-
 def test_early_health_before_stop_never_reports_known_zero():
     """Case 11: Calling get_health() before stop() must never claim shutdown_reconciled or known_zero."""
     events = []
@@ -120,183 +38,6 @@ def test_early_health_before_stop_never_reports_known_zero():
     assert health["loss_status"] == "unknown"
     assert health["verdict"] == "unknown"
     assert health["total_loss_known"] is False
-
-
-def test_map_and_ringbuf_failures_report_known_nonzero():
-    """Case 4: Non-zero native map_insert_fails / ringbuf_drops / inflight_drops -> known_nonzero."""
-    for field_name in ("map_fails", "rb_drops", "inflight"):
-        events = []
-        mon = EbpfWrapMonitor(session_id=f"s_{field_name}", server_id="srv", on_event_fn=events.append)
-        sd = _closure_line(session_id=f"s_{field_name}", **{field_name: 3})
-        proc = _FakeProc([], [sd])
-
-        async def _run():
-            mon._proc = proc
-            mon.state = STATE_ACTIVE
-            mon._reader_task = asyncio.create_task(mon._consume_stdout(proc))
-            mon._stderr_task = asyncio.create_task(mon._consume_stderr(proc, 1))
-            await asyncio.sleep(0.02)
-            return await mon.stop()
-
-        health = asyncio.run(_run())
-        assert health["shutdown_reconciled"] is True
-        assert health["total_loss_known"] is True
-        assert health["loss_status"] == "known_nonzero"
-        assert health["verdict"] == "known_nonzero"
-        assert health["known_min_loss"] >= 3
-
-
-def test_valid_closure_without_stdout_eof_is_unknown():
-    """Case 9: Valid collector_closure on stderr without stdout EOF must NOT report known_zero."""
-    events = []
-    mon = EbpfWrapMonitor(session_id="s_no_eof", server_id="srv", on_event_fn=events.append)
-    mon.STOP_TIMEOUT = 0.2
-    sd = _closure_line(session_id="s_no_eof", rx=0, deliv=0)
-    proc = _FakeProc([], [sd], hang_stdout_eof=True)
-
-    async def _run():
-        mon._proc = proc
-        mon.state = STATE_ACTIVE
-        mon._reader_task = asyncio.create_task(mon._consume_stdout(proc))
-        mon._stderr_task = asyncio.create_task(mon._consume_stderr(proc, 1))
-        await asyncio.sleep(0.02)
-        return await mon.stop()
-
-    health = asyncio.run(_run())
-    assert health["stdout_eof"] is False
-    assert health["shutdown_reconciled"] is False
-    assert health["loss_status"] == "unknown"
-    assert health["verdict"] == "unknown"
-
-
-def test_bool_in_integer_closure_fields_rejected():
-    """Case 10: JSON bool in integer collector_closure fields must invalidate closure."""
-    events = []
-    mon = EbpfWrapMonitor(session_id="s_bool", server_id="srv", on_event_fn=events.append)
-    bad_sd = (
-        json.dumps(
-            {
-                "record_type": "collector_closure",
-                "schema_version": 1,
-                "session_id": "s_bool",
-                "generation_id": 1,
-                "phase": "closed",
-                "enrolled": True,
-                "producer_quiesced": True,
-                "native_events_received": True,
-                "native_events_delivered": 0,
-                "native_control_events_delivered": 0,
-                "native_ringbuf_drops": 0,
-                "native_map_insert_fails": 0,
-                "native_inflight_drops": 0,
-                "native_invalid_records": 0,
-                "native_write_errors": 0,
-                "stats_ok": True,
-                "drain_ok": True,
-                "collector_error": None,
-            }
-        ).encode()
-        + b"\n"
-    )
-    proc = _FakeProc([], [bad_sd])
-
-    async def _run():
-        mon._proc = proc
-        mon.state = STATE_ACTIVE
-        mon._reader_task = asyncio.create_task(mon._consume_stdout(proc))
-        mon._stderr_task = asyncio.create_task(mon._consume_stderr(proc, 1))
-        await asyncio.sleep(0.02)
-        return await mon.stop()
-
-    health = asyncio.run(_run())
-    assert health["shutdown_reconciled"] is False
-    assert health["loss_status"] == "unknown"
-
-
-def test_missing_or_contradictory_closure_rejected():
-    """Case 12: Missing collector_closure or mismatched delivered count -> unknown."""
-    # Missing closure
-    mon1 = EbpfWrapMonitor(session_id="s_miss", server_id="srv", on_event_fn=lambda e: None)
-    proc1 = _FakeProc([], [])
-
-    async def _run1():
-        mon1._proc = proc1
-        mon1.state = STATE_ACTIVE
-        mon1._reader_task = asyncio.create_task(mon1._consume_stdout(proc1))
-        mon1._stderr_task = asyncio.create_task(mon1._consume_stderr(proc1, 1))
-        await asyncio.sleep(0.02)
-        return await mon1.stop()
-
-    h1 = asyncio.run(_run1())
-    assert h1["shutdown_reconciled"] is False
-    assert h1["loss_status"] == "unknown"
-
-    # Contradictory delivered count (0 delivered vs 1 behavioral line)
-    ev_line = (
-        json.dumps(
-            {
-                "schema_version": 1,
-                "event": "file_open",
-                "pid": 10,
-                "tid": 10,
-                "ppid": 1,
-                "uid": 0,
-                "timestamp_ns": 1000000000,
-                "comm": "p",
-                "path": "/tmp/a",
-                "flags": 0,
-                "af_family": 0,
-                "port": 0,
-                "ip": "",
-                "return_code": 3,
-                "attempt": 0,
-                "truncated": 0,
-            }
-        ).encode()
-        + b"\n"
-    )
-    mon2 = EbpfWrapMonitor(session_id="s_contra", server_id="srv", on_event_fn=lambda e: None)
-    proc2 = _FakeProc([ev_line], [_closure_line(session_id="s_contra", rx=1, deliv=0)])
-
-    async def _run2():
-        mon2._proc = proc2
-        mon2.state = STATE_ACTIVE
-        mon2._reader_task = asyncio.create_task(mon2._consume_stdout(proc2))
-        mon2._stderr_task = asyncio.create_task(mon2._consume_stderr(proc2, 1))
-        await asyncio.sleep(0.02)
-        return await mon2.stop()
-
-    h2 = asyncio.run(_run2())
-    assert h2["shutdown_reconciled"] is False
-    assert h2["loss_status"] == "unknown"
-
-
-def test_repeated_spawn_cancellation_cleans_up_ten_times():
-    """Case 8: Cancelling start_and_release 10 times cleans up barrier dirs and leaves no leaks."""
-    async def _run():
-        for i in range(10):
-            mon = EbpfWrapMonitor(session_id=f"s_cancel_{i}", server_id="srv", on_event_fn=lambda e: None)
-            # Create a fake barrier dir without needing Linux binaries
-            bdir = Path(tempfile.mkdtemp(prefix="mcpb_cancel_test_"))
-            mon._sync_dir = str(bdir)
-            mon._pid_fifo = str(bdir / "pid.fifo")
-            mon._go_fifo = str(bdir / "go.fifo")
-            mon._ack_fifo = str(bdir / "ack.fifo")
-            os.mkfifo(mon._pid_fifo, 0o600)
-
-            async def _blocked_open():
-                # Simulate waiting on barrier PID FIFO then cancelling
-                await asyncio.sleep(5.0)
-
-            task = asyncio.create_task(_blocked_open())
-            await asyncio.sleep(0.01)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            mon._cleanup_sync_files()
-            assert not bdir.exists()
-
-    asyncio.run(_run())
 
 
 def test_audit_and_enforce_ebpf_rejected_before_target_execution(tmp_path):
@@ -349,6 +90,8 @@ def test_real_kernel_unauthorized_sibling_and_wrong_replay_nonce(tmp_path):
 
     # 1 & 2b: Real barrier + sibling attempting unauthorized openat with known nonce + wrong nonce
     bdir = Path(tempfile.mkdtemp(prefix="mcpb_unauth_"))
+    barrier = col = None
+    pid_rd = None
     try:
         pid_fifo = bdir / "pid.fifo"
         go_fifo = bdir / "go.fifo"
@@ -356,6 +99,12 @@ def test_real_kernel_unauthorized_sibling_and_wrong_replay_nonce(tmp_path):
         os.mkfifo(pid_fifo, 0o600)
         os.mkfifo(go_fifo, 0o600)
         os.mkfifo(ack_fifo, 0o600)
+
+        pid_rd = os.open(pid_fifo, os.O_RDONLY | os.O_NONBLOCK)
+
+        def read_pid_frame():
+            assert select.select([pid_rd], [], [], 5)[0]
+            return os.read(pid_rd, 64).strip()
 
         marker = tmp_path / "barrier_ok.txt"
         barrier = subprocess.Popen(
@@ -370,8 +119,7 @@ def test_real_kernel_unauthorized_sibling_and_wrong_replay_nonce(tmp_path):
                 f"open({str(marker)!r}, 'w').write('ok')",
             ]
         )
-        with open(pid_fifo, "r") as pf:
-            b_pid = int(pf.read().strip())
+        b_pid = int(read_pid_frame())
 
         col = subprocess.Popen(
             [
@@ -433,9 +181,10 @@ def test_real_kernel_unauthorized_sibling_and_wrong_replay_nonce(tmp_path):
         assert enrolled_lines[0]["pid"] == b_pid
 
         with open(ack_fifo, "w") as af:
-            af.write("1")
+            af.write("1\n")
             af.flush()
 
+        assert read_pid_frame() == f"released {b_pid}".encode()
         assert barrier.wait(timeout=5) == 0
         assert marker.read_text() == "ok"
 
@@ -454,6 +203,13 @@ def test_real_kernel_unauthorized_sibling_and_wrong_replay_nonce(tmp_path):
         assert closure[0]["enrolled"] is True
         assert closure[0]["native_control_events_delivered"] == 1
     finally:
+        if pid_rd is not None:
+            os.close(pid_rd)
+        for proc in (barrier, col):
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.communicate(timeout=5)
         shutil.rmtree(bdir, ignore_errors=True)
 
 
@@ -470,8 +226,8 @@ def test_real_kernel_barrier_death_pre_ack_fails_closed(tmp_path):
         # Kill barrier immediately before start_and_release completes
         target.kill()
         await target.wait()
-        with pytest.raises(RuntimeError):
-            await mon.start_and_release(timeout=0.5)
+        with pytest.raises((RuntimeError, ProcessLookupError)):
+            await mon.start_and_release(timeout=0.5, barrier_proc=target)
         mon._cleanup_sync_files()
 
     asyncio.run(_run())
@@ -505,10 +261,9 @@ def test_real_kernel_fixture_ops_and_delayed_worker(tmp_path):
         cmd = mon.prepare_barrier_command([sys.executable, "-c", script])
         target = await asyncio.create_subprocess_exec(*cmd)
         try:
-            await mon.start_and_release(timeout=5.0)
+            await mon.start_and_release(timeout=5.0, barrier_proc=target)
             rc = await asyncio.wait_for(target.wait(), timeout=10.0)
             assert rc == 0
-            await asyncio.sleep(0.1)
             return await mon.stop()
         finally:
             if target.returncode is None:
@@ -530,3 +285,52 @@ def test_real_kernel_fixture_ops_and_delayed_worker(tmp_path):
     assert "process_exec" in ev_types
     assert any(str(main_file) in t for t in targets)
     assert any(str(delayed_file) in t for t in targets)
+
+
+@pytest.mark.parametrize("mode", ["concurrent_exit", "nonleader_exec", "multithreaded_fork"])
+def test_real_kernel_native_lifetimes(tmp_path, mode):
+    _require_real_ebpf()
+    from ebpf_m7_identity_validation import C_LIFECYCLE_PROG, run_ebpf_case
+
+    source = tmp_path / "lifetime.c"
+    source.write_text(C_LIFECYCLE_PROG)
+    program = tmp_path / "lifetime"
+    subprocess.run(["cc", "-pthread", str(source), "-o", str(program)], check=True)
+    evidence = run_ebpf_case(program, mode, tmp_path)
+    assert evidence["rc"] == 0
+    assert evidence["health"]["verdict"] == "known_zero"
+    observed = {(row["event"], row["path"]) for row in evidence["events"]}
+    if mode == "concurrent_exit":
+        for i in range(8):
+            assert ("file_write", str(tmp_path / f"worker_{i}")) in observed
+        exits = [row for row in evidence["events"] if row["event"] == "process_exit"]
+        exec_pids = [row["pid"] for row in evidence["events"]
+                     if (row["event"], row["path"]) == ("process_exec", str(program))]
+        # Native behavioral records use kernel TGIDs, including in a PID namespace.
+        assert len(exec_pids) == 1
+        assert [row["pid"] for row in exits] == exec_pids
+    elif mode == "nonleader_exec":
+        assert ("file_write", str(tmp_path / "after_nonleader_exec.txt")) in observed
+        assert ("process_exec", "/bin/sh") in observed
+    else:
+        assert ("file_write", str(tmp_path / "fork_child_marker.txt")) in observed
+        assert ("file_write", str(tmp_path / "fork_parent_after.txt")) in observed
+
+
+def test_real_kernel_collector_rejects_nonbarrier_before_attachment(tmp_path):
+    arts = _require_real_ebpf()
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"]) as unrelated:
+        try:
+            result = subprocess.run(
+                [arts["collector"], "--bpf-obj", arts["bpf_obj"], "--pid", str(unrelated.pid)],
+                input="/mcpb_enroll_" + "1" * 32 + "\n",
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            assert result.returncode != 0
+            assert "expected live same-parent native barrier" in result.stderr
+            assert not result.stdout
+        finally:
+            unrelated.terminate()
+            unrelated.wait(timeout=5)

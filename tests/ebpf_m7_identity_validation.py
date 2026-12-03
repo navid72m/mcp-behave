@@ -63,6 +63,14 @@ static void *worker_fork(void *arg) {
     return NULL;
 }
 
+static pthread_barrier_t exit_barrier;
+
+static void *worker_concurrent_exit(void *arg) {
+    touch_file((const char *)arg);
+    pthread_barrier_wait(&exit_barrier);
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
     const char *mode = argv[1];
@@ -82,8 +90,17 @@ int main(int argc, char **argv) {
         }
         snprintf(p1, sizeof(p1), "%s/after_rapid_churn.txt", dir);
         touch_file(p1);
+    } else if (strcmp(mode, "concurrent_exit") == 0) {
+        pthread_t threads[8];
+        static char paths[8][512];
+        if (pthread_barrier_init(&exit_barrier, NULL, 8) != 0) return 3;
+        for (int i = 0; i < 8; i++) {
+            snprintf(paths[i], sizeof(paths[i]), "%s/worker_%d", dir, i);
+            if (pthread_create(&threads[i], NULL, worker_concurrent_exit, paths[i]) != 0) return 4;
+        }
+        pthread_exit(NULL);
     } else if (strcmp(mode, "nonleader_exec") == 0) {
-        snprintf(p1, sizeof(p1), "touch %s/after_nonleader_exec.txt", dir);
+        snprintf(p1, sizeof(p1), "printf x > %s/after_nonleader_exec.txt", dir);
         pthread_t t;
         pthread_create(&t, NULL, worker_exec, p1);
         sleep(2);
@@ -108,7 +125,7 @@ def run_ebpf_case(bin_path: Path, mode: str, tmpdir: Path) -> dict:
         events: list[dict] = []
 
         def _on_ev(ev: BehavioralEvent) -> None:
-            events.append({"event": ev.event, "path": ev.target})
+            events.append({"event": ev.event, "path": ev.target, "pid": ev.pid})
 
         mon = EbpfWrapMonitor(
             session_id=f"m7_id_{mode}",
@@ -118,16 +135,15 @@ def run_ebpf_case(bin_path: Path, mode: str, tmpdir: Path) -> dict:
         cmd = mon.prepare_barrier_command([str(bin_path), mode, str(tmpdir)])
         target = await asyncio.create_subprocess_exec(*cmd)
         try:
-            await mon.start_and_release(timeout=5.0)
+            await mon.start_and_release(timeout=5.0, barrier_proc=target)
             rc = await asyncio.wait_for(target.wait(), timeout=10.0)
-            await asyncio.sleep(0.1)
             health = await mon.stop()
         finally:
             if target.returncode is None:
                 target.kill()
                 await target.wait()
             mon._cleanup_sync_files()
-        return {"rc": rc, "events": events, "health": health}
+        return {"rc": rc, "events": events, "health": health, "target_pid": target.pid}
 
     return asyncio.run(_run())
 

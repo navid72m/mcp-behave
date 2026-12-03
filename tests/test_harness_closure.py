@@ -37,7 +37,7 @@ sess_file = os.path.join(sess_dir, "test_session.jsonl")
 
 def emit_event(kind, payload):
     with open(sess_file, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"kind": kind, "payload": payload}) + "\\n")
+        f.write(json.dumps({"kind": kind, "payload": payload, "session_id": "s1", "timestamp": time.time(), **payload}) + "\\n")
         f.flush()
 
 emit_event("session_start", {"session_id": "s1"})
@@ -61,7 +61,52 @@ if MODE == "ignore_shutdown":
     import signal
     signal.signal(signal.SIGTERM, lambda *a: None)
 
+def emit_closure():
+    emit_event("os_tracing", {
+        "record_type": "reconciled_collector_closure",
+        "status": "active",
+        "session_id": "s1",
+        "phase": "closed",
+        "schema_version": 1,
+        "generation_id": 1,
+        "collector_rc": 0,
+        "target_pid": 123,
+        "target_start_ns": 10,
+        "release_confirmed": True,
+        "cleanup_complete": True,
+        "producer_quiesced": True,
+        "collector_error": None,
+        "control_reconciled": True,
+        "native_control_events_delivered": 1,
+        "py_control_events_accepted": 1,
+        "historical_coverage_degraded": False,
+        "observation_gaps": [],
+        "ringbuf_drops": 0,
+        "map_insert_fails": 0,
+        "inflight_drops": 0,
+        "invalid_records": 0,
+        "write_errors": 0,
+        "py_json_parse_errors": 0,
+        "py_unknown_records": 0,
+        "transport_gap_events": 0,
+        "backend": "ebpf",
+        "verdict": "known_zero",
+        "shutdown_reconciled": True,
+        "stdout_eof": True,
+        "stderr_eof": True,
+        "stats_ok": True,
+        "drain_ok": True,
+        "loss_status": "known_zero",
+        "total_loss_known": True,
+        "known_min_loss": 0,
+        "py_events_accepted": max(1, calls_seen),
+        "events_received": max(1, calls_seen),
+        "events_delivered": True if MODE == "bool_counts" else max(1, calls_seen),
+    })
+
 calls_seen = 0
+if MODE == "early_closure":
+    emit_closure()
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -82,13 +127,14 @@ for line in sys.stdin:
         calls_seen += 1
         tname = (req.get("params") or {}).get("name")
         if tname == "file_rw":
-            emit_event("file_write", {"target": "/tmp/qual.txt"})
+            emit_event("file_write", {"target": os.path.join(os.path.dirname(sys.argv[2]), "work.txt")})
+            emit_event("file_open", {"target": os.path.join(os.path.dirname(sys.argv[2]), "work.txt")})
         elif tname == "net_local":
-            emit_event("network_connect", {"target": "127.0.0.1:19991"})
+            emit_event("network_connect", {"destination_ip": "127.0.0.1", "destination_port": 19991})
         elif tname == "subproc_true":
             emit_event("process_exec", {"target": "/bin/true"})
         elif tname == "delayed_worker":
-            emit_event("file_write", {"target": "/tmp/delayed_worker.txt"})
+            emit_event("file_write", {"target": os.path.join(os.path.dirname(sys.argv[2]), "delayed_worker.txt")})
         if MODE == "hang_on_call":
             time.sleep(30)
             continue
@@ -112,24 +158,9 @@ for line in sys.stdin:
 if MODE == "ignore_shutdown":
     time.sleep(30)
 
+if MODE not in ("missing_final_telemetry", "early_closure"):
+    emit_closure()
 if MODE != "missing_final_telemetry":
-    emit_event("os_tracing", {
-        "record_type": "reconciled_collector_closure",
-        "status": "active",
-        "backend": "ebpf",
-        "verdict": "known_zero",
-        "shutdown_reconciled": True,
-        "stdout_eof": True,
-        "stderr_eof": True,
-        "stats_ok": True,
-        "drain_ok": True,
-        "loss_status": "known_zero",
-        "total_loss_known": True,
-        "known_min_loss": 0,
-        "py_events_accepted": max(1, calls_seen),
-        "events_received": max(1, calls_seen),
-        "events_delivered": max(1, calls_seen),
-    })
     emit_event("session_end", {
         "exit_code": 0,
         "os_tracing_final": "active",
@@ -484,3 +515,31 @@ def test_descendant_process_cleanup_on_shutdown_timeout(tmp_path: Path, monkeypa
             dead = True
             break
     assert dead, f"Descendant PID {desc_pid} remained alive after process-group SIGKILL"
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [
+        ("early_closure", "after workload completion"),
+        ("bool_counts", "counter conservation"),
+    ],
+)
+def test_final_closure_false_pass_regressions(tmp_path, monkeypatch, mode, reason):
+    monkeypatch.setenv("FAKE_PROXY_MODE", mode)
+    proxy = _write_fake_proxy(tmp_path, BASE_FAKE_PROXY)
+    out = tmp_path / "result.json"
+    cfg = SoakConfig(
+        duration_s=0.4,
+        sample_interval_s=0.15,
+        json_out=str(out),
+        require_collector_pid=False,
+        proxy_cmd_builder=_make_cmd_builder(proxy),
+    )
+    rc = asyncio.run(run_mixed_soak(cfg))
+    result = json.loads(out.read_text())
+    assert rc == 1
+    assert result["ok_calls"] > 0
+    assert result["err_calls"] == 0
+    assert result["session_end"]["exit_code"] == 0
+    assert result["qualification_passed"] is False
+    assert any(reason in message for message in result["failure_reasons"])

@@ -24,9 +24,9 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 MCP_MIXED_SERVER = """
-import json, os, socket, subprocess, sys, tempfile
+import json, os, socket, subprocess, sys
 
-td = tempfile.mkdtemp(prefix="m7_mixed_")
+td = os.path.dirname(os.path.abspath(__file__))
 rw_path = os.path.join(td, "work.txt")
 while True:
     line = sys.stdin.readline()
@@ -145,6 +145,11 @@ def _collect_provenance() -> dict[str, Any]:
         "src/mcp_behave/ebpf/wrap_monitor.py",
         "src/mcp_behave/ebpf/loader.py",
         "src/mcp_behave/ebpf/collector.c",
+        "src/mcp_behave/ebpf/barrier.c",
+        "src/mcp_behave/ebpf/Makefile",
+        "src/mcp_behave/ebpf/bpf/mcp_behave.h",
+        "src/mcp_behave/ebpf/trusted_open.h",
+        "src/mcp_behave/ebpf/sha256_inline.h",
         "src/mcp_behave/ebpf/bpf/mcp_behave.bpf.c",
     ]
     source_hashes = {}
@@ -163,8 +168,8 @@ def _collect_provenance() -> dict[str, Any]:
         for label, path in (("collector", col_bin), ("bpf_obj", bpf_obj)):
             if path:
                 native_artifacts[label] = {"path": path, "sha256": _sha256_file(path)}
-        barrier_path = os.path.join(REPO_ROOT, "src", "mcp_behave", "ebpf", "build", "mcp-behave-ebpf-barrier")
-        if os.path.exists(barrier_path):
+        barrier_path = os.path.join(os.path.dirname(col_bin), "mcp-behave-ebpf-barrier") if col_bin else None
+        if barrier_path and os.path.exists(barrier_path):
             native_artifacts["barrier"] = {"path": barrier_path, "sha256": _sha256_file(barrier_path)}
     except Exception as exc:
         native_artifacts["error"] = repr(exc)
@@ -901,6 +906,7 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 await asyncio.sleep(0.01)
 
             actual_elapsed_s = time.monotonic() - t0
+            workload_finished_at = time.time()
 
             # 4. Graceful shutdown with explicit deadline
             failure_stage = "shutdown"
@@ -952,11 +958,11 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 if not isinstance(end_p, dict):
                     failure_reasons.append("session_end payload is not a JSON object")
                 else:
-                    if end_p.get("exit_code") != 0:
+                    if type(end_p.get("exit_code")) is not int or end_p["exit_code"] != 0:
                         failure_reasons.append(f"session_end exit_code={end_p.get('exit_code')} (expected 0)")
                     if end_p.get("os_tracing_final") != "active":
                         failure_reasons.append(f"session_end os_tracing_final={end_p.get('os_tracing_final')} (expected 'active')")
-                    if end_p.get("dropped_records") != 0:
+                    if type(end_p.get("dropped_records")) is not int or end_p["dropped_records"] != 0:
                         failure_reasons.append(f"session_end dropped_records={end_p.get('dropped_records')} (expected 0)")
 
             if not os_tr:
@@ -973,59 +979,85 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                         failure_reasons.append(f"os_tracing[{idx}] reports historical_coverage_degraded=True")
                     if "loss_status" in tr_p and tr_p["loss_status"] != "known_zero":
                         failure_reasons.append(f"os_tracing[{idx}] loss_status={tr_p['loss_status']}")
-                final_tr = os_tr[-1].get("payload")
-                if not isinstance(final_tr, dict):
-                    failure_reasons.append("Final os_tracing payload is not a JSON object")
-                else:
-                    if final_tr.get("record_type") != "reconciled_collector_closure":
-                        failure_reasons.append(f"Final os_tracing record_type={final_tr.get('record_type')!r} (expected 'reconciled_collector_closure')")
-                    if final_tr.get("verdict") != "known_zero":
-                        failure_reasons.append(f"Final os_tracing verdict={final_tr.get('verdict')!r} (expected 'known_zero')")
-                    if final_tr.get("loss_status") != "known_zero":
-                        failure_reasons.append(f"Final os_tracing loss_status={final_tr.get('loss_status')!r} (expected 'known_zero')")
-                    if final_tr.get("total_loss_known") is not True:
-                        failure_reasons.append(f"Final os_tracing total_loss_known={final_tr.get('total_loss_known')!r} (expected True)")
-                    if final_tr.get("known_min_loss") != 0:
-                        failure_reasons.append(f"Final os_tracing known_min_loss={final_tr.get('known_min_loss')!r} (expected 0)")
-                    if final_tr.get("shutdown_reconciled") is not True:
-                        failure_reasons.append(f"Final os_tracing shutdown_reconciled={final_tr.get('shutdown_reconciled')!r} (expected True)")
-                    if final_tr.get("stdout_eof") is not True or final_tr.get("stderr_eof") is not True:
-                        failure_reasons.append(f"Final os_tracing stdout_eof={final_tr.get('stdout_eof')!r} stderr_eof={final_tr.get('stderr_eof')!r}")
-                    if final_tr.get("stats_ok") is not True or final_tr.get("drain_ok") is not True:
-                        failure_reasons.append(f"Final os_tracing stats_ok={final_tr.get('stats_ok')!r} drain_ok={final_tr.get('drain_ok')!r}")
-                    py_acc = final_tr.get("py_events_accepted")
-                    if isinstance(py_acc, bool) or not isinstance(py_acc, int) or py_acc <= 0:
-                        failure_reasons.append(f"Final os_tracing py_events_accepted={py_acc!r} (expected int > 0)")
-                    ev_rx = final_tr.get("events_received")
-                    ev_del = final_tr.get("events_delivered")
-                    if isinstance(ev_rx, bool) or not isinstance(ev_rx, int) or ev_rx <= 0:
-                        failure_reasons.append(f"Final os_tracing events_received={ev_rx!r} (expected int > 0)")
-                    if ev_del != ev_rx:
-                        failure_reasons.append(f"Final os_tracing events_delivered={ev_del!r} != events_received={ev_rx!r}")
 
-            file_evts = [
-                e for e in events
-                if e.get("event") in ("file_open", "file_write") or e.get("kind") in ("file_open", "file_write")
-            ]
-            net_evts = [
-                e for e in events
-                if e.get("event") == "network_connect" or e.get("kind") == "network_connect"
-            ]
-            exec_evts = [
-                e for e in events
-                if e.get("event") == "process_exec" or e.get("kind") == "process_exec"
-            ]
-            if not file_evts:
-                failure_reasons.append("Missing expected file_open/file_write OS telemetry events")
-            if not net_evts:
-                failure_reasons.append("Missing expected network_connect OS telemetry events")
-            if not exec_evts:
-                failure_reasons.append("Missing expected process_exec OS telemetry events")
-            if not any(
-                "delayed_worker.txt" in str(e.get("target") or (e.get("payload") or {}).get("target") or "")
-                for e in file_evts
+                indexed_closures = [
+                    (i, e) for i, e in enumerate(events)
+                    if e.get("kind") == "os_tracing"
+                    and isinstance(e.get("payload"), dict)
+                    and e["payload"].get("record_type") == "reconciled_collector_closure"
+                ]
+                if len(indexed_closures) != 1:
+                    failure_reasons.append(
+                        f"Expected exactly 1 reconciled_collector_closure event, found {len(indexed_closures)}"
+                    )
+                else:
+                    closure_idx, closure_evt = indexed_closures[0]
+                    final_tr = closure_evt["payload"]
+
+                    workload_indices = [
+                        i for i, e in enumerate(events)
+                        if e.get("kind") in ("protocol_request", "protocol_response", "file_open", "file_write", "network_connect", "process_exec")
+                        or e.get("event") in ("file_open", "file_write", "network_connect", "process_exec")
+                    ]
+                    end_indices = [i for i, e in enumerate(events) if e.get("kind") == "session_end"]
+                    if not workload_indices:
+                        failure_reasons.append("No workload events recorded before closure")
+                    elif closure_idx <= max(workload_indices):
+                        failure_reasons.append(
+                            f"reconciled_collector_closure (idx={closure_idx}) occurred before final workload event (idx={max(workload_indices)})"
+                        )
+                    if end_indices and closure_idx >= end_indices[0]:
+                        failure_reasons.append(
+                            f"reconciled_collector_closure (idx={closure_idx}) did not precede session_end (idx={end_indices[0]})"
+                        )
+
+                    from mcp_behave.ebpf.wrap_monitor import has_clean_closure
+
+                    starts = [i for i, e in enumerate(events) if e.get("kind") == "session_start"]
+                    ready = [
+                        i for i, e in enumerate(events)
+                        if e.get("kind") == "os_tracing" and isinstance(e.get("payload"), dict)
+                        and e["payload"].get("reason") == "ebpf_ready"
+                        and e["payload"].get("backend") == "ebpf"
+                    ]
+                    active_sid = events[starts[0]].get("session_id") if len(starts) == 1 else None
+                    if (not active_sid or sess_ids != {active_sid}
+                            or closure_evt.get("session_id") != active_sid
+                            or len(ready) != 1 or not starts[0] < ready[0] < closure_idx
+                            or len(end_evts) != 1 or end_evts[0].get("session_id") != active_sid):
+                        failure_reasons.append("Closure is not bound to a single started eBPF session")
+                    if not has_clean_closure(final_tr, active_sid):
+                        failure_reasons.append("Collector closure has invalid identity, evidence or counter conservation")
+                    ts = closure_evt.get("timestamp")
+                    end_ts = end_evts[0].get("timestamp") if len(end_evts) == 1 else None
+                    if not (type(ts) in (float, int) and type(end_ts) in (float, int)
+                            and workload_finished_at <= ts <= end_ts):
+                        failure_reasons.append("Collector closure was not emitted after workload completion and before session_end")
+                    if config.proxy_cmd_builder is None:
+                        selected = final_tr.get("native_artifacts")
+                        expected = provenance["native_artifacts"]
+                        if (not isinstance(selected, dict) or set(expected) != {"collector", "barrier", "bpf_obj"}
+                                or selected != expected):
+                            failure_reasons.append("Executed native artifact hashes do not match qualification preflight")
+
+            def observed(kind, target=None, ip=None, port=None):
+                return any(
+                    e.get("kind", e.get("event")) == kind
+                    and (target is None or e.get("target") == target)
+                    and (ip is None or e.get("destination_ip") == ip)
+                    and (port is None or e.get("destination_port") == port)
+                    for e in events
+                )
+
+            for kind, target, ip, port in (
+                ("file_write", os.path.join(td, "work.txt"), None, None),
+                ("file_open", os.path.join(td, "work.txt"), None, None),
+                ("file_write", os.path.join(td, "delayed_worker.txt"), None, None),
+                ("network_connect", None, "127.0.0.1", 19991),
+                ("process_exec", "/bin/true", None, None),
             ):
-                failure_reasons.append("Missing delayed_worker.txt file_rw OS telemetry event")
+                if not observed(kind, target, ip, port):
+                    failure_reasons.append(f"Missing fixture observation {kind} {target or f'{ip}:{port}'}")
 
             if ok_calls <= 0:
                 failure_reasons.append("No successful RPC tool calls recorded")

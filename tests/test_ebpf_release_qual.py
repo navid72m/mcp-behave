@@ -406,7 +406,8 @@ def test_malformed_telemetry_marks_nonzero_loss():
 
     health = asyncio.run(run())
     assert health["py_json_parse_errors"] == 2
-    assert health["loss_status"] == "known_nonzero"
+    assert health["loss_status"] == "unknown"
+    assert health["known_min_loss"] == 2
 
 
 def test_recovery_budget_exhaustion_stops_retrying():

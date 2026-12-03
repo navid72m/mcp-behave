@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -159,10 +160,86 @@ static FILE *g_out = NULL;
 static unsigned long long g_events_received = 0;
 static unsigned long long g_events_delivered = 0;
 static unsigned long long g_control_events_delivered = 0;
+static unsigned long long g_target_start_ns = 0;
+static unsigned int g_registered_tgid = 0;
+static unsigned int g_target_pid = 0;
+static int g_target_pidfd = -1;
 static unsigned long long g_invalid_records = 0;
 static unsigned long long g_write_errors = 0;
 static unsigned long long g_generation_id = 1;
 static char g_session_id[128] = "unknown";
+
+static bool target_alive(void) {
+    struct pollfd p = { .fd = g_target_pidfd, .events = POLLIN };
+    return g_target_pidfd >= 0 && poll(&p, 1, 0) == 0;
+}
+
+static bool authorized_barrier(unsigned int pid, uid_t uid) {
+    if (pid <= 1) return false;
+    g_target_pidfd = (int)syscall(SYS_pidfd_open, pid, 0);
+    if (!target_alive()) return false;
+
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%u", pid);
+    int proc_fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (proc_fd < 0) return false;
+    struct stat owner, actual;
+    bool ok = false;
+    if (fstat(proc_fd, &owner) != 0 || owner.st_uid != uid ||
+        fstatat(proc_fd, "exe", &actual, 0) != 0) goto done;
+
+    /* Require the actual leader to be a sibling launched by the same proxy. */
+    int status_fd = openat(proc_fd, "status", O_RDONLY | O_CLOEXEC);
+    if (status_fd < 0) goto done;
+    FILE *status = fdopen(status_fd, "r");
+    if (!status) {
+        close(status_fd);
+        goto done;
+    }
+    unsigned int tgid = 0, parent = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), status)) {
+        if (strncmp(line, "Tgid:", 5) == 0) (void)sscanf(line + 5, "%u", &tgid);
+        if (strncmp(line, "PPid:", 5) == 0) (void)sscanf(line + 5, "%u", &parent);
+    }
+    fclose(status);
+    if (tgid != pid || parent <= 1 || parent != (unsigned int)getppid()) goto done;
+
+    static const char *const installed[] = {
+        "/usr/local/libexec/mcp-behave/mcp-behave-ebpf-barrier",
+        "/usr/libexec/mcp-behave/mcp-behave-ebpf-barrier",
+    };
+    for (size_t i = 0; i < sizeof(installed) / sizeof(installed[0]); i++) {
+        int fd = open_trusted_no_symlinks(installed[i], true);
+        if (fd < 0) continue;
+        struct stat expected;
+        ok = fstat(fd, &expected) == 0 && expected.st_dev == actual.st_dev &&
+             expected.st_ino == actual.st_ino;
+        close(fd);
+        if (ok) break;
+    }
+    if (!ok && uid == 0) {
+        /* Root development runs may use a protected build directory. */
+        char exe[PATH_MAX];
+        ssize_t n = readlinkat(proc_fd, "exe", exe, sizeof(exe) - 1);
+        if (n > 0) {
+            exe[n] = '\0';
+            const char *base = strrchr(exe, '/');
+            if (base && strcmp(base + 1, "mcp-behave-ebpf-barrier") == 0) {
+                int fd = open_trusted_no_symlinks(exe, true);
+                if (fd >= 0) {
+                    struct stat expected;
+                    ok = fstat(fd, &expected) == 0 && expected.st_dev == actual.st_dev &&
+                         expected.st_ino == actual.st_ino;
+                    close(fd);
+                }
+            }
+        }
+    }
+done:
+    close(proc_fd);
+    return ok && target_alive();
+}
 
 static void handle_sig(int sig) {
     (void)sig;
@@ -231,6 +308,12 @@ static int handle_event(void *ctx, void *data, size_t data_sz) {
     }
 
     bool is_control = (e->type == MCP_EVENT_ENROLLED);
+    if (is_control) g_registered_tgid = e->ppid;
+    if (is_control && (!target_alive() || e->pid != g_target_pid ||
+                       e->tid != g_target_pid || e->timestamp_ns == 0 ||
+                       g_control_events_delivered != 0)) {
+        return -EPROTO;
+    }
     if (!is_control) {
         g_events_received++;
     }
@@ -254,16 +337,23 @@ static int handle_event(void *ctx, void *data, size_t data_sz) {
     fprintf(out, ",\"flags\":%u,\"af_family\":%u,\"port\":%u,\"ip\":",
             e->flags, e->af_family, e->port);
     write_json_escaped(out, ip_buf, sizeof(ip_buf));
-    fprintf(out, ",\"return_code\":%d,\"attempt\":%u,\"truncated\":%u}\n",
+    fprintf(out, ",\"return_code\":%d,\"attempt\":%u,\"truncated\":%u",
             e->return_code, (unsigned int)e->attempt, (unsigned int)e->truncated);
+    if (is_control) {
+        fprintf(out, ",\"session_id\":");
+        write_json_escaped(out, g_session_id, sizeof(g_session_id));
+        fprintf(out, ",\"generation_id\":%llu,\"phase\":\"registered\",\"enrolled\":true,\"target_start_ns\":%llu",
+                g_generation_id, e->timestamp_ns);
+    }
+    fprintf(out, "}\n");
     if (ferror(out)) {
+        if (is_control) return -EIO;
         g_write_errors++;
         clearerr(out);
     } else if (is_control) {
+        if (fflush(out) != 0) return -EIO;
         g_control_events_delivered++;
-        if (fflush(out) != 0) {
-            g_write_errors++;
-        }
+        g_target_start_ns = e->timestamp_ns;
     } else {
         g_events_delivered++;
     }
@@ -300,7 +390,14 @@ static int read_percpu_stats(int stats_fd, unsigned long long out_stats[MCP_STAT
 static int read_enroll_nonce_from_stdin(char out_path[ENROLL_PATH_LEN]) {
     memset(out_path, 0, ENROLL_PATH_LEN);
     size_t pos = 0;
+    unsigned long long deadline = mono_ns() + 2000000000ULL;
     while (pos + 1 < ENROLL_PATH_LEN) {
+        unsigned long long now = mono_ns();
+        if (now >= deadline) return -1;
+        struct pollfd input = { .fd = STDIN_FILENO, .events = POLLIN };
+        int ready = poll(&input, 1, (int)((deadline - now + 999999) / 1000000));
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) return -1;
         char ch = 0;
         ssize_t r = read(STDIN_FILENO, &ch, 1);
         if (r < 0) {
@@ -508,26 +605,13 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* Authorize target PIDs: non-root callers may only monitor their own UID's processes */
-    if (caller_uid != 0) {
-        for (int k = 0; k < num_target_pids; k++) {
-            if (target_pids[k] <= 1) {
-                fprintf(stderr, "Unauthorized target_pid %u\n", target_pids[k]);
-                free(obj_buf);
-                return 1;
-            }
-            char proc_path[64];
-            snprintf(proc_path, sizeof(proc_path), "/proc/%u", target_pids[k]);
-            struct stat pst;
-            if (stat(proc_path, &pst) != 0 || !S_ISDIR(pst.st_mode) || pst.st_uid != caller_uid) {
-                fprintf(stderr, "Unauthorized target_pid %u (UID mismatch or missing)\n", target_pids[k]);
-                free(obj_buf);
-                return 1;
-            }
-        }
-    }
-
     unsigned int target_pid = target_pids[0];
+    g_target_pid = target_pid;
+    if (!authorized_barrier(target_pid, caller_uid)) {
+        fprintf(stderr, "Unauthorized target_pid %u (expected live same-parent native barrier)\n", target_pid);
+        free(obj_buf);
+        return 1;
+    }
 
     if (out_path && strcmp(out_path, "-") != 0) {
         int out_fd = open(out_path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -548,6 +632,8 @@ int main(int argc, char **argv) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
+    sa.sa_handler = SIG_IGN;
+    sigaction(SIGPIPE, &sa, NULL);
 
     unsigned long long t_main0 = mono_ns();
     struct bpf_object *obj = bpf_object__open_mem(obj_buf, obj_size, NULL);
@@ -620,6 +706,10 @@ int main(int argc, char **argv) {
         err = -EINVAL;
         goto cleanup;
     }
+    if (!target_alive()) {
+        err = -ESRCH;
+        goto cleanup;
+    }
 
     const unsigned long long PROC_PID_INIT_INO = 0xEFFFFFFCULL;
     bool in_init_pidns = ((unsigned long long)self_pid_ns.st_ino == PROC_PID_INIT_INO);
@@ -662,8 +752,16 @@ int main(int argc, char **argv) {
     }
     struct epoll_event ev_rb = { .events = EPOLLIN, .data.fd = rb_epoll_fd };
     struct epoll_event ev_sig = { .events = EPOLLIN, .data.fd = g_sig_efd };
-    epoll_ctl(epfd, EPOLL_CTL_ADD, rb_epoll_fd, &ev_rb);
-    epoll_ctl(epfd, EPOLL_CTL_ADD, g_sig_efd, &ev_sig);
+    if (epoll_ctl(epfd, EPOLL_CTL_ADD, rb_epoll_fd, &ev_rb) != 0 ||
+        epoll_ctl(epfd, EPOLL_CTL_ADD, g_sig_efd, &ev_sig) != 0) {
+        err = -errno;
+        fprintf(stderr, "ERROR: failed to register collector epoll sources\n");
+        close(epfd);
+        close(g_sig_efd);
+        g_sig_efd = -1;
+        ring_buffer__free(rb);
+        goto cleanup;
+    }
 
     unsigned long long t_reg1 = mono_ns();
     if (drop_privileges_post_attach() != 0) {
@@ -681,11 +779,14 @@ int main(int argc, char **argv) {
     fflush(stderr);
     unsigned long long t_poll0 = mono_ns();
 
+    char collector_err_buf[128] = {0};
     struct epoll_event ep_events[2];
     while (!g_exiting) {
-        int nfds = epoll_wait(epfd, ep_events, 2, -1);
+        int nfds = epoll_wait(epfd, ep_events, 2, g_control_events_delivered ? -1 : 100);
         if (nfds < 0) {
             if (errno == EINTR) continue;
+            err = -errno;
+            snprintf(collector_err_buf, sizeof(collector_err_buf), "epoll_wait_failed:%d", -err);
             fprintf(stderr, "ERROR: epoll_wait failed: %s\n", strerror(errno));
             break;
         }
@@ -698,13 +799,30 @@ int main(int argc, char **argv) {
         if (got_rb) {
             int n = ring_buffer__consume(rb);
             if (n < 0) {
+                if (!g_control_events_delivered && g_registered_tgid != 0 &&
+                    bpf_map_delete_elem(pids_fd, &g_registered_tgid) != 0) {
+                    fprintf(stderr, "ERROR: membership rollback failed; detaching collector\n");
+                }
+                snprintf(collector_err_buf, sizeof(collector_err_buf), "ring_buffer_consume_failed:%d", n);
                 fprintf(stderr, "ERROR: ring_buffer__consume failed: %d\n", n);
+                err = n;
                 break;
             }
             if (n > 0) {
                 if (fflush(g_out ? g_out : stdout) != 0) {
-                    g_write_errors++;
+                    snprintf(collector_err_buf, sizeof(collector_err_buf), "stdout_flush_failed");
+                    err = -EIO;
+                    break;
                 }
+            }
+        }
+        if (!g_control_events_delivered) {
+            struct enroll_config observed = {0};
+            if (!target_alive() || bpf_map_lookup_elem(enroll_cfg_fd, &zero_key, &observed) != 0 ||
+                observed.enrolled == ENROLL_STATE_FAILED) {
+                snprintf(collector_err_buf, sizeof(collector_err_buf), "enrollment_transaction_failed");
+                err = -EIO;
+                break;
             }
         }
     }
@@ -714,25 +832,51 @@ int main(int argc, char **argv) {
     g_sig_efd = -1;
 
     /* Quiesce tracepoint producers BEFORE final drain and stats reconciliation */
+    bool producer_quiesced = true;
     for (int i = 0; i < link_cnt; i++) {
-        bpf_link__destroy(links[i]);
+        int detach_rc = bpf_link__destroy(links[i]);
+        if (detach_rc != 0) {
+            producer_quiesced = false;
+            if (!collector_err_buf[0]) {
+                snprintf(collector_err_buf, sizeof(collector_err_buf), "producer_detach_failed:%d", detach_rc);
+                err = detach_rc;
+            }
+        }
     }
     link_cnt = 0;
 
     /* Final drain on shutdown */
-    int drain_rc = ring_buffer__consume(rb);
+    /* A failed startup must not publish a queued enrollment during teardown. */
+    int drain_rc = err && !g_control_events_delivered ? -ECANCELED : ring_buffer__consume(rb);
     bool drain_ok = (drain_rc >= 0);
+    if (!drain_ok && !collector_err_buf[0]) {
+        snprintf(collector_err_buf, sizeof(collector_err_buf), "final_drain_failed:%d", drain_rc);
+        err = drain_rc;
+    }
     if (fflush(g_out ? g_out : stdout) != 0) {
-        g_write_errors++;
         drain_ok = false;
+        if (!collector_err_buf[0]) {
+            snprintf(collector_err_buf, sizeof(collector_err_buf), "stdout_flush_failed");
+            err = -EIO;
+        }
     }
     unsigned long long t_drain1 = mono_ns();
 
     unsigned long long final_stats[MCP_STAT_MAX];
     bool stats_ok = (read_percpu_stats(stats_fd, final_stats) == 0);
+    if (!stats_ok && !collector_err_buf[0]) {
+        snprintf(collector_err_buf, sizeof(collector_err_buf), "stats_read_failed");
+        err = -EIO;
+    }
     struct enroll_config final_ecfg = {0};
     unsigned int zero_q = 0;
-    bool enrolled_final = (bpf_map_lookup_elem(enroll_cfg_fd, &zero_q, &final_ecfg) == 0 && final_ecfg.enrolled == 1);
+    bool ecfg_ok = (bpf_map_lookup_elem(enroll_cfg_fd, &zero_q, &final_ecfg) == 0);
+    bool enrolled_final = ecfg_ok && final_ecfg.enrolled == ENROLL_STATE_COMPLETE &&
+                          g_control_events_delivered == 1;
+    if (!enrolled_final && !collector_err_buf[0]) {
+        snprintf(collector_err_buf, sizeof(collector_err_buf), "enrollment_incomplete");
+        err = -EIO;
+    }
     memset(&final_ecfg, 0, sizeof(final_ecfg));
     unsigned long long t_stats1 = mono_ns();
 
@@ -745,14 +889,17 @@ int main(int argc, char **argv) {
             "{\"record_type\":\"collector_closure\",\"schema_version\":1,\"session_id\":");
     write_json_escaped(stderr, g_session_id, sizeof(g_session_id));
     fprintf(stderr,
-            ",\"generation_id\":%llu,\"phase\":\"closed\",\"enrolled\":%s,\"producer_quiesced\":true,"
+            ",\"generation_id\":%llu,\"phase\":\"closed\",\"enrolled\":%s,\"producer_quiesced\":%s,"
+            "\"target_pid\":%u,\"target_start_ns\":%llu,"
             "\"drain_ok\":%s,\"stats_ok\":%s,\"native_events_received\":%llu,\"native_events_delivered\":%llu,"
             "\"native_control_events_delivered\":%llu,\"native_ringbuf_drops\":%llu,"
             "\"native_map_insert_fails\":%llu,\"native_inflight_drops\":%llu,"
-            "\"native_invalid_records\":%llu,\"native_write_errors\":%llu,\"collector_error\":null,"
-            "\"timings_us\":{\"open_us\":%llu,\"load_us\":%llu,\"attach_us\":%llu,\"reg_rb_us\":%llu,\"poll_us\":%llu,\"drain_us\":%llu,\"stats_us\":%llu,\"cleanup_us\":%llu}}\n",
+            "\"native_invalid_records\":%llu,\"native_write_errors\":%llu,\"collector_error\":",
             g_generation_id,
             enrolled_final ? "true" : "false",
+            producer_quiesced ? "true" : "false",
+            g_target_pid,
+            g_target_start_ns,
             drain_ok ? "true" : "false",
             stats_ok ? "true" : "false",
             g_events_received,
@@ -762,7 +909,14 @@ int main(int argc, char **argv) {
             final_stats[MCP_STAT_MAP_INSERT_FAILS],
             final_stats[MCP_STAT_INFLIGHT_DROPS],
             g_invalid_records,
-            g_write_errors,
+            g_write_errors);
+    if (collector_err_buf[0]) {
+        write_json_escaped(stderr, collector_err_buf, sizeof(collector_err_buf));
+    } else {
+        fprintf(stderr, "null");
+    }
+    fprintf(stderr,
+            ",\"timings_us\":{\"open_us\":%llu,\"load_us\":%llu,\"attach_us\":%llu,\"reg_rb_us\":%llu,\"poll_us\":%llu,\"drain_us\":%llu,\"stats_us\":%llu,\"cleanup_us\":%llu}}\n",
             (t_open1 - t_main0) / 1000ULL,
             (t_load1 - t_open1) / 1000ULL,
             (t_attach1 - t_load1) / 1000ULL,
@@ -771,9 +925,10 @@ int main(int argc, char **argv) {
             (t_drain1 - t_drain0) / 1000ULL,
             (t_stats1 - t_drain1) / 1000ULL,
             (t_clean1 - t_stats1) / 1000ULL);
-    fflush(stderr);
+    if (fflush(stderr) != 0) err = -EIO;
 
 cleanup:
+    if (g_target_pidfd >= 0) close(g_target_pidfd);
     for (int i = 0; i < link_cnt; i++) {
         bpf_link__destroy(links[i]);
     }

@@ -1849,6 +1849,8 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
     (an injected dylib on macOS, LD_PRELOAD or strace on Linux) or container sandbox
     (Docker/Podman) and connect via stdio.
     By default runs in an isolated canary environment to protect host files and credentials."""
+    if tracer == "ebpf":
+        raise RuntimeError("Experimental eBPF supports wrap monitoring only")
     target_out_dir = out_dir or OUT_DIR
     target_trace_file = os.path.join(target_out_dir, "trace.log")
     target_manifest_file = os.path.join(target_out_dir, "manifest.json")

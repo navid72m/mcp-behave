@@ -287,6 +287,13 @@ def main(argv=None):
             )
 
     tracer_choice = "none" if args.no_trace else args.tracer
+    if args.tracer.lower() == "ebpf":
+        print(
+            "mcp-behave: Requested tracer 'ebpf' is not supported for 'audit' in this experimental release "
+            "(wrap-only monitoring). Use 'mcp-behave wrap --tracer ebpf' or 'mcp-behave --tracer auto'.",
+            file=sys.stderr,
+        )
+        return 2
     if args.transport == "stdio":
         if args.sandbox and args.sandbox != "none":
             tracer_label = f"sandbox ({args.sandbox})"

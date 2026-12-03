@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import select
+import stat
 import json
 import os
 import secrets
@@ -37,6 +40,63 @@ STATE_DEGRADED = "DEGRADED"
 STATE_STOPPING = "STOPPING"
 STATE_STOPPED = "STOPPED"
 STATE_FAILED = "FAILED"
+
+def positive_int(value: Any) -> bool:
+    return type(value) is int and value > 0
+
+
+_LOSS_FIELDS = (
+    "ringbuf_drops", "map_insert_fails", "inflight_drops", "invalid_records",
+    "write_errors", "py_json_parse_errors", "py_unknown_records", "transport_gap_events",
+)
+
+
+def has_clean_closure(record: dict[str, Any], session_id: str) -> bool:
+    """Validate the projected closure used to qualify measured zero loss."""
+    return (
+        record.get("record_type") == "reconciled_collector_closure"
+        and record.get("phase") == "closed"
+        and record.get("backend") == "ebpf"
+        and record.get("session_id") == session_id
+        and type(record.get("schema_version")) is int and record["schema_version"] == 1
+        and type(record.get("generation_id")) is int and record["generation_id"] == 1
+        and type(record.get("collector_rc")) is int and record["collector_rc"] == 0
+        and positive_int(record.get("target_pid")) and positive_int(record.get("target_start_ns"))
+        and all(record.get(key) is True for key in (
+            "release_confirmed", "cleanup_complete", "control_reconciled", "shutdown_reconciled",
+            "producer_quiesced", "stdout_eof", "stderr_eof", "stats_ok", "drain_ok", "total_loss_known",
+        ))
+        and record.get("collector_error", False) is None
+        and record.get("historical_coverage_degraded") is False
+        and record.get("observation_gaps") == []
+        and record.get("verdict") == record.get("loss_status") == "known_zero"
+        and all(type(record.get(key)) is int and record[key] == 0 for key in (*_LOSS_FIELDS, "known_min_loss"))
+        and all(type(record.get(key)) is int and record[key] == 1 for key in (
+            "native_control_events_delivered", "py_control_events_accepted",
+        ))
+        and positive_int(record.get("events_received"))
+        and all(type(record.get(key)) is int and record[key] == record["events_received"] for key in (
+            "events_delivered", "py_events_accepted",
+        ))
+    )
+
+
+def _protected_artifact(path: str) -> bool:
+    from pathlib import Path
+
+    artifact = Path(path)
+    if not artifact.is_absolute():
+        return False
+    try:
+        for component in (*artifact.parents, artifact):
+            st = component.lstat()
+            if st.st_uid != 0 or st.st_mode & 0o022:
+                return False
+            if not (stat.S_ISREG(st.st_mode) if component == artifact else stat.S_ISDIR(st.st_mode)):
+                return False
+    except OSError:
+        return False
+    return True
 
 
 def parse_ebpf_json_record(
@@ -200,12 +260,30 @@ class EbpfWrapMonitor:
         self._generation_id: int = 0
         self._gen_behavioral_lines: int = 0
         self._gen_control_lines: int = 0
+        self._gen_enrolled_valid: int = 0
+        self._gen_enrolled_invalid: int = 0
+        self._gen_control_invalid: bool = False
+        self.control_events_delivered: int = 0
+        self._startup_phase: str = "INIT"
+        self._startup_error: Optional[str] = None
         self._gen_closure_msg: Optional[dict[str, Any]] = None
         self._gen_closure_seen: bool = False
         self._gen_closure_invalid: bool = False
         self._stdout_eof: bool = False
         self._stderr_eof: bool = False
-        self._lifecycle_lock = asyncio.Lock()
+        self._release_sent = False
+        self._barrier_proc = None
+        self._barrier_pidfd: Optional[int] = None
+        self._collector_pidfd: Optional[int] = None
+        self._spawn_task: Optional[asyncio.Task] = None
+        self._stop_task: Optional[asyncio.Task] = None
+        self.cleanup_complete = True
+        self._shutdown_cancelled = False
+        self.control_reconciled = False
+        self.producer_quiesced = False
+        self.collector_error: Optional[str] = None
+        self._target_start_ns: Optional[int] = None
+        self.native_artifacts: dict[str, Any] = {}
 
         self._sync_dir: Optional[str] = None
         self._pid_fifo: Optional[str] = None
@@ -213,7 +291,6 @@ class EbpfWrapMonitor:
         self._ack_fifo: Optional[str] = None
         self._pid_rd_fd: Optional[int] = None
         self._go_rd_fd: Optional[int] = None
-        self._ack_rd_fd: Optional[int] = None
 
         self._target_pid: Optional[int] = None
         self._enrolled_event: Optional[asyncio.Event] = None
@@ -251,6 +328,25 @@ class EbpfWrapMonitor:
                 "'mcp-behave-ebpf-barrier' is missing or not executable."
             )
 
+        if os.geteuid() != 0 and (
+            os.path.dirname(self._collector_bin) not in (
+                "/usr/local/libexec/mcp-behave", "/usr/libexec/mcp-behave",
+            )
+            or self._bpf_obj != "/etc/mcp-behave/ebpf/mcp_behave.bpf.o"
+            or not all(_protected_artifact(p) for p in (self._collector_bin, barrier_bin, self._bpf_obj))
+            or stat.S_IMODE(os.stat(self._collector_bin).st_mode) != 0o750
+        ):
+            self.state = STATE_FAILED
+            raise RuntimeError("eBPF requires the protected administrator-managed collector, barrier and BPF object")
+
+        for name, path in (("collector", self._collector_bin), ("barrier", barrier_bin), ("bpf_obj", self._bpf_obj)):
+            assert path is not None
+            with open(path, "rb") as artifact:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: artifact.read(65536), b""):
+                    digest.update(chunk)
+            self.native_artifacts[name] = {"path": path, "sha256": digest.hexdigest()}
+
         self._sync_dir = tempfile.mkdtemp(prefix="mcpb_ebpf_wrap_")
         os.chmod(self._sync_dir, 0o700)
         self._pid_fifo = os.path.join(self._sync_dir, "pid.fifo")
@@ -261,221 +357,212 @@ class EbpfWrapMonitor:
         os.mkfifo(self._ack_fifo, 0o600)
         self._pid_rd_fd = os.open(self._pid_fifo, os.O_RDONLY | os.O_NONBLOCK)
         self._go_rd_fd = os.open(self._go_fifo, os.O_RDONLY | os.O_NONBLOCK)
-        self._ack_rd_fd = os.open(self._ack_fifo, os.O_RDONLY | os.O_NONBLOCK)
 
         return [barrier_bin, self._pid_fifo, self._go_fifo, self._ack_fifo, "--", *server_cmd]
 
-    async def _reap_proc(self, proc: asyncio.subprocess.Process) -> Optional[int]:
-        """Terminate and reap a collector subprocess within a bounded timeout."""
+    @staticmethod
+    def _close_process_transport(proc) -> None:
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
+
+    async def _reap_proc(self, proc, grace: float = 2.0) -> Optional[int]:
         if proc.returncode is None:
             try:
-                proc.terminate()
+                proc.send_signal(signal.SIGTERM)
             except ProcessLookupError:
                 pass
             try:
-                await asyncio.wait_for(proc.wait(), timeout=2.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(proc.wait(), timeout=grace)
+            except asyncio.TimeoutError:
+                # asyncio wait() may remain pending after waitpid has reaped
+                # the child, if an inherited writer is still holding a pipe.
+                # Leave stream ownership to the readers' separate deadline.
+                if proc is self._proc:
+                    self._gen_closure_invalid = True
+                if proc.returncode is not None:
+                    return proc.returncode
                 try:
                     proc.kill()
                 except ProcessLookupError:
                     pass
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=2.0)
-                except Exception:
-                    pass
-        else:
-            try:
-                await proc.wait()
-            except Exception:
-                pass
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            if stream is not None:
-                try:
-                    transport = getattr(stream, "_transport", None)
-                    if transport is not None:
-                        transport.close()
-                except Exception:
-                    pass
+                except asyncio.TimeoutError:
+                    if proc.returncode is None:
+                        self.cleanup_complete = False
         return proc.returncode
+
+    async def _create_collector(self, cmd: list[str]):
+        self._proc = await asyncio.create_subprocess_exec(
+            *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, limit=1024 * 1024,
+        )
+        return self._proc
 
     async def _spawn_collector(self, pids: list[int], enroll_nonce_path: Optional[str] = None) -> None:
         assert self._collector_bin and self._bpf_obj
         self._generation_id += 1
-        gen_id = self._generation_id
-        self._gen_behavioral_lines = 0
-        self._gen_control_lines = 0
-        self._gen_closure_msg = None
-        self._gen_closure_seen = False
-        self._gen_closure_invalid = False
-        self._stdout_eof = False
-        self._stderr_eof = False
-        self._enrolled_event = asyncio.Event()
-
-        if enroll_nonce_path is None:
-            enroll_nonce_path = f"/mcpb_enroll_{secrets.token_hex(16)}"
-
-        pid_arg = ",".join(str(p) for p in pids)
+        nonce = enroll_nonce_path or f"/mcpb_enroll_{secrets.token_hex(16)}"
         cmd = [self._collector_bin]
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
+        if os.geteuid() == 0:
             cmd.extend(["--bpf-obj", self._bpf_obj])
-        cmd.extend([
-            "--pid", pid_arg,
-            "--out", "-",
-            "--generation-id", str(gen_id),
-            "--session-id", self.session_id,
-        ])
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            limit=1024 * 1024,
-        )
-        # Register lifecycle ownership immediately after subprocess creation
-        self._proc = proc
-        assert proc.stdin is not None and proc.stderr is not None
-        ready = False
-        err_lines: list[str] = []
+        cmd.extend(["--pid", str(pids[0]), "--out", "-", "--generation-id",
+                    str(self._generation_id), "--session-id", self.session_id])
+        self._enrolled_event = asyncio.Event()
+        self._spawn_task = asyncio.create_task(self._create_collector(cmd))
         try:
-            proc.stdin.write((enroll_nonce_path + "\n").encode("ascii"))
+            proc = await asyncio.wait_for(asyncio.shield(self._spawn_task), timeout=5.0)
+            if hasattr(os, "pidfd_open"):
+                try:
+                    self._collector_pidfd = os.pidfd_open(proc.pid)
+                except ProcessLookupError:
+                    pass  # Still read the child's startup diagnostic from its pipe.
+            assert proc.stdin is not None and proc.stderr is not None
+            self._startup_phase = "SEND_NONCE_TO_COLLECTOR"
+            proc.stdin.write((nonce + "\n").encode("ascii"))
             await asyncio.wait_for(proc.stdin.drain(), timeout=2.0)
             proc.stdin.close()
-
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline:
-                if self._stopping:
-                    break
-                rem = max(0.05, deadline - time.monotonic())
+            self._startup_phase = "WAIT_COLLECTOR_READY"
+            deadline = asyncio.get_running_loop().time() + 5.0
+            diagnostics = []
+            while asyncio.get_running_loop().time() < deadline:
+                if self._stopping or not self._is_barrier_alive():
+                    raise RuntimeError("eBPF barrier exited while collector was starting")
                 try:
-                    raw_line = await asyncio.wait_for(proc.stderr.readline(), timeout=rem)
+                    raw = await asyncio.wait_for(proc.stderr.readline(), timeout=.1)
                 except asyncio.TimeoutError:
+                    continue
+                if not raw:
                     break
-                if not raw_line:
-                    break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                err_lines.append(line)
+                line = raw.decode("utf-8", errors="replace").strip()
                 if line.startswith("{"):
-                    try:
-                        msg = json.loads(line)
-                        if msg.get("ready") is True and msg.get("pid") == pids[0]:
-                            ready = True
-                            break
-                    except json.JSONDecodeError:
-                        pass
-
-            if not ready or self._stopping:
-                await self._reap_proc(proc)
-                if self._proc is proc:
-                    self._proc = None
-                if self._stopping:
-                    raise RuntimeError("eBPF monitor stopping during collector readiness")
-                raise RuntimeError(f"eBPF collector failed readiness: {' | '.join(err_lines)}")
+                    msg = json.loads(line)
+                    if (isinstance(msg, dict) and msg.get("ready") is True
+                            and type(msg.get("pid")) is int and msg["pid"] == pids[0]
+                            and type(msg.get("programs")) is int and msg["programs"] == 7):
+                        self._reader_task = asyncio.create_task(self._consume_stdout(proc))
+                        self._stderr_task = asyncio.create_task(self._consume_stderr(proc, self._generation_id))
+                        return
+                    raise RuntimeError("Invalid eBPF collector readiness record")
+                diagnostics.append(line)
+            raise RuntimeError(f"eBPF collector failed readiness: {' | '.join(diagnostics[-8:])}")
         except BaseException:
-            await self._reap_proc(proc)
-            if self._proc is proc:
-                self._proc = None
+            self.state = STATE_FAILED
+            await self.stop()
             raise
 
-        self._reader_task = asyncio.create_task(self._consume_stdout(proc))
-        self._stderr_task = asyncio.create_task(self._consume_stderr(proc, gen_id))
+    @staticmethod
+    def _pidfd_alive(fd: Optional[int]) -> bool:
+        if fd is None:
+            return True
+        poller = select.poll()
+        poller.register(fd, select.POLLIN)
+        return not poller.poll(0)
 
-    async def start_and_release(self, timeout: float = 5.0) -> int:
-        """Two-stage enrollment handshake: wait for PID, spawn collector, enroll, await ack, release."""
-        if self._pid_rd_fd is None or self._go_fifo is None or self._ack_fifo is None:
-            self.state = STATE_FAILED
-            raise RuntimeError("prepare_barrier_command() must be called before start_and_release()")
+    def _is_barrier_alive(self) -> bool:
+        return (self._barrier_proc is None or
+                (self._barrier_proc.returncode is None and self._pidfd_alive(self._barrier_pidfd)))
 
-        loop = asyncio.get_running_loop()
-        pid_future: asyncio.Future[bytes] = loop.create_future()
-        rd_fd = self._pid_rd_fd
-        pid_chunks: list[bytes] = []
+    def _is_collector_alive(self) -> bool:
+        return (self._proc is not None and self._proc.returncode is None
+                and self._pidfd_alive(self._collector_pidfd)
+                and not (self._stdout_eof or self._stderr_eof))
 
-        def _on_pid() -> None:
+    def _validate_enrolled_control(self, rec: dict[str, Any]) -> bool:
+        expected = {
+            "schema_version": 1, "pid": self._target_pid, "tid": self._target_pid,
+            "uid": os.getuid(), "generation_id": self._generation_id,
+            "timestamp_ns": rec.get("target_start_ns"),
+        }
+        return (
+            rec.get("event") == "enrolled" and rec.get("enrolled") is True
+            and rec.get("session_id") == self.session_id
+            and rec.get("phase") == "registered"
+            and positive_int(rec.get("target_start_ns"))
+            and all(type(rec.get(key)) is int and rec[key] == val for key, val in expected.items())
+        )
+
+    async def _read_barrier_line(self, timeout: float, *, reading_receipt: bool = False) -> bytes:
+        assert self._pid_rd_fd is not None
+        deadline = asyncio.get_running_loop().time() + timeout
+        data = bytearray()
+        while asyncio.get_running_loop().time() < deadline:
             try:
-                data = os.read(rd_fd, 64)
-                if data:
-                    pid_chunks.append(data)
-                    joined = b"".join(pid_chunks)
-                    if b"\n" in joined and not pid_future.done():
-                        pid_future.set_result(joined)
-                elif not pid_future.done():
-                    joined = b"".join(pid_chunks)
-                    if joined.strip():
-                        pid_future.set_result(joined)
-                    else:
-                        pid_future.set_exception(RuntimeError("eBPF barrier closed PID FIFO without PID"))
+                data.extend(os.read(self._pid_rd_fd, 64 - len(data)))
             except BlockingIOError:
                 pass
-            except Exception as exc:
-                if not pid_future.done():
-                    pid_future.set_exception(exc)
+            if data.endswith(b"\n") and data.count(b"\n") == 1:
+                return bytes(data[:-1])
+            if len(data) >= 64 or (not reading_receipt and not self._is_barrier_alive()):
+                raise RuntimeError("eBPF barrier exited or sent an invalid handshake frame")
+            if reading_receipt and not self._is_barrier_alive():
+                raise RuntimeError("eBPF barrier exited without confirming release")
+            await asyncio.sleep(.01)
+        raise RuntimeError("eBPF barrier handshake deadline expired")
 
-        loop.add_reader(rd_fd, _on_pid)
+    @staticmethod
+    def _write_fifo(path: str, data: bytes) -> None:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         try:
-            pid_bytes = await asyncio.wait_for(pid_future, timeout=timeout)
-        except Exception as exc:
-            self.state = STATE_FAILED
-            self._cleanup_sync_files()
-            raise RuntimeError(f"eBPF barrier failed to report target PID: {exc}") from exc
+            if os.write(fd, data) != len(data):
+                raise RuntimeError("Incomplete eBPF barrier handshake write")
         finally:
-            loop.remove_reader(rd_fd)
-            try:
-                os.close(rd_fd)
-            except OSError:
-                pass
-            self._pid_rd_fd = None
+            os.close(fd)
 
-        target_pid = int(pid_bytes.decode("utf-8").strip())
-        self._target_pid = target_pid
-        enroll_nonce_path = f"/mcpb_enroll_{secrets.token_hex(16)}"
-
+    async def start_and_release(self, timeout: float = 5.0, *, barrier_proc) -> int:
+        """Authorize release only after kernel registration and confirm the barrier read it."""
+        self._barrier_proc = barrier_proc
         try:
-            await self._spawn_collector([target_pid], enroll_nonce_path=enroll_nonce_path)
+            if self._pid_rd_fd is None or self._go_fifo is None or self._ack_fifo is None:
+                raise RuntimeError("eBPF barrier was not prepared")
+            if hasattr(os, "pidfd_open"):
+                self._barrier_pidfd = os.pidfd_open(barrier_proc.pid)
+            self._startup_phase = "WAIT_BARRIER_PID"
+            pid = barrier_proc.pid
+            if await self._read_barrier_line(timeout) != str(pid).encode() or not self._is_barrier_alive():
+                raise RuntimeError("eBPF barrier PID does not match the live spawned process")
+            self._target_pid = pid
 
-            # Stage 1 release: send enrollment nonce path to barrier on go.fifo
-            go_wfd = os.open(self._go_fifo, os.O_WRONLY)
-            try:
-                os.write(go_wfd, (enroll_nonce_path + "\n").encode("ascii"))
-            finally:
-                os.close(go_wfd)
-                if self._go_rd_fd is not None:
-                    try:
-                        os.close(self._go_rd_fd)
-                    except OSError:
-                        pass
-                    self._go_rd_fd = None
-
-            # Wait for explicit kernel MCP_EVENT_ENROLLED acknowledgment
+            nonce = f"/mcpb_enroll_{secrets.token_hex(16)}"
+            await self._spawn_collector([pid], enroll_nonce_path=nonce)
+            if not self._is_collector_alive() or not self._is_barrier_alive():
+                raise RuntimeError("eBPF collector or barrier exited before enrollment")
+            self._startup_phase = "WAIT_ENROLLED"
+            self._write_fifo(self._go_fifo, (nonce + "\n").encode())
             assert self._enrolled_event is not None
-            await asyncio.wait_for(self._enrolled_event.wait(), timeout=timeout)
+            deadline = asyncio.get_running_loop().time() + timeout
+            while not self._enrolled_event.is_set():
+                if not self._is_collector_alive() or not self._is_barrier_alive() or self._stopping:
+                    raise RuntimeError("eBPF collector or barrier exited during enrollment")
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise RuntimeError("eBPF enrollment deadline expired")
+                await asyncio.sleep(.01)
 
-            # Stage 2 release: allow barrier to execvp(server_cmd)
-            # Keep self._ack_rd_fd open until _cleanup_sync_files() so the kernel
-            # FIFO pipe buffer is not discarded if barrier opens ack.fifo slightly later.
-            ack_wfd = os.open(self._ack_fifo, os.O_WRONLY)
-            try:
-                os.write(ack_wfd, b"1\n")
-            finally:
-                os.close(ack_wfd)
+            if (self._startup_error or self._gen_control_invalid or self._gen_enrolled_valid != 1
+                    or not self._is_collector_alive() or not self._is_barrier_alive() or self._stopping):
+                raise RuntimeError(self._startup_error or "eBPF enrollment invalid before release")
 
-            self.state = STATE_ACTIVE
-            self.loss_status = "unknown"  # Only becomes known_zero on affirmative final closure
-            return target_pid
+            # This synchronous write is the authorization boundary. Exits already
+            # observed above abort startup; a concurrent exit after the final
+            # liveness check is a runtime gap once authorization was sent.
+            self._startup_phase = "RELEASE_PENDING"
+            self._write_fifo(self._ack_fifo, b"1\n")
+            self._release_sent = True
+            if await self._read_barrier_line(timeout, reading_receipt=True) != f"released {pid}".encode():
+                raise RuntimeError("Invalid eBPF barrier release receipt")
+            self._startup_phase = "RELEASE_CONFIRMED"
+            if not self._is_collector_alive():
+                await self._handle_runtime_crash(self._proc)
+            self.state = STATE_DEGRADED if self.historical_coverage_degraded else STATE_ACTIVE
+            self._cleanup_sync_files()
+            # Wrap owns the server process group after the barrier confirms exec authorization.
+            self._barrier_proc = None
+            return pid
         except BaseException:
             self.state = STATE_FAILED
-            if self._proc is not None:
-                await self._reap_proc(self._proc)
-                self._proc = None
-            for task in (self._reader_task, self._stderr_task):
-                if task is not None and not task.done():
-                    task.cancel()
-                    try:
-                        await task
-                    except (asyncio.CancelledError, Exception):
-                        pass
-            self._reader_task = None
-            self._stderr_task = None
-            self._cleanup_sync_files()
+            self._startup_phase = "FAILED"
+            await self.stop()
             raise
 
     async def _consume_stdout(self, proc: asyncio.subprocess.Process) -> None:
@@ -487,8 +574,6 @@ class EbpfWrapMonitor:
                     self._stdout_eof = True
                     break
                 line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
                 try:
                     rec = json.loads(line)
                 except json.JSONDecodeError:
@@ -502,11 +587,26 @@ class EbpfWrapMonitor:
 
                 if rec.get("event") == "enrolled":
                     self._gen_control_lines += 1
-                    if rec.get("pid") == self._target_pid and self._enrolled_event is not None:
+                    if (self._validate_enrolled_control(rec) and self._gen_enrolled_valid == 0
+                            and self._startup_phase == "WAIT_ENROLLED"):
+                        self._gen_enrolled_valid += 1
+                        self._target_start_ns = rec["target_start_ns"]
+                    else:
+                        self._gen_enrolled_invalid += 1
+                        self._gen_control_invalid = True
+                        if self._startup_error is None:
+                            self._startup_error = "invalid_or_duplicate_enrollment_control"
+                    if self._enrolled_event is not None:
                         self._enrolled_event.set()
                     continue
 
                 self._gen_behavioral_lines += 1
+                if (type(rec.get("schema_version")) is not int or rec["schema_version"] != 1
+                        or not all(positive_int(rec.get(key)) for key in ("pid", "tid", "timestamp_ns"))
+                        or type(rec.get("return_code")) is not int
+                        or (rec.get("event") == "file_open" and not self._is_valid_nonneg_int(rec.get("flags")))):
+                    self.py_json_parse_errors += 1
+                    continue
                 evt = parse_ebpf_json_record(
                     rec,
                     session_id=self.session_id,
@@ -523,8 +623,18 @@ class EbpfWrapMonitor:
         except Exception:
             self.py_json_parse_errors += 1
 
-        if not self._stopping and self.state == STATE_ACTIVE:
+        await self._stream_ended(proc)
+
+    async def _stream_ended(self, proc) -> None:
+        if self._stopping:
+            return
+        if self._release_sent or self.state == STATE_ACTIVE:
             await self._handle_runtime_crash(proc)
+        else:
+            if self._startup_error is None:
+                self._startup_error = "collector_exited_during_startup"
+            if self._enrolled_event is not None:
+                self._enrolled_event.set()
 
     @staticmethod
     def _is_valid_nonneg_int(val: Any) -> bool:
@@ -566,15 +676,19 @@ class EbpfWrapMonitor:
                             "native_write_errors",
                         )
                         if (
-                            msg.get("schema_version") == 1
+                            type(msg.get("schema_version")) is int
+                            and msg.get("schema_version") == 1
                             and msg.get("session_id") == self.session_id
+                            and type(msg.get("generation_id")) is int
                             and msg.get("generation_id") == expected_gen_id
                             and msg.get("phase") == "closed"
-                            and msg.get("enrolled") is True
-                            and msg.get("producer_quiesced") is True
-                            and msg.get("drain_ok") is True
-                            and msg.get("stats_ok") is True
-                            and msg.get("collector_error") is None
+                            and positive_int(msg.get("target_pid"))
+                            and self._is_valid_nonneg_int(msg.get("target_start_ns"))
+                            and all(type(msg.get(k)) is bool for k in (
+                                "enrolled", "producer_quiesced", "drain_ok", "stats_ok",
+                            ))
+                            and "collector_error" in msg
+                            and (msg["collector_error"] is None or isinstance(msg["collector_error"], str))
                             and all(self._is_valid_nonneg_int(msg.get(k)) for k in req_ints)
                         ):
                             self._gen_closure_msg = msg
@@ -584,36 +698,35 @@ class EbpfWrapMonitor:
             raise
         except Exception:
             self._gen_closure_invalid = True
+        await self._stream_ended(proc)
 
     def _reconcile_generation_shutdown(self) -> None:
         """Authoritative two-layer closure reconciliation after stdout EOF + stderr EOF + exit."""
         msg = self._gen_closure_msg
-        if msg is None or self._gen_closure_invalid or not self._stdout_eof or not self._stderr_eof:
-            self.shutdown_reconciled = False
-            self.total_loss_known = False
-            self.known_min_loss = (
-                self.ringbuf_drops
-                + self.map_insert_fails
-                + self.inflight_drops
-                + self.invalid_records
-                + self.write_errors
-                + self.py_json_parse_errors
-                + self.py_unknown_records
-                + self.transport_gap_events
-            )
-            self.loss_status = "unknown"
+        if msg is None:
+            self.known_min_loss = self.py_json_parse_errors + self.py_unknown_records
             return
 
-        self.stats_ok = True
-        self.drain_ok = True
+        self.stats_ok = msg["stats_ok"]
+        self.drain_ok = msg["drain_ok"]
+        self.producer_quiesced = msg["producer_quiesced"]
+        self.collector_error = msg["collector_error"]
         self.events_received = msg["native_events_received"]
         self.events_delivered = msg["native_events_delivered"]
+        self.control_events_delivered = msg["native_control_events_delivered"]
         self.ringbuf_drops = msg["native_ringbuf_drops"]
         self.map_insert_fails = msg["native_map_insert_fails"]
         self.inflight_drops = msg["native_inflight_drops"]
         self.invalid_records = msg["native_invalid_records"]
         self.write_errors = msg["native_write_errors"]
 
+        control_conserved = (
+            not self._gen_control_invalid
+            and self._gen_enrolled_valid == 1
+            and self._gen_enrolled_invalid == 0
+            and self._gen_control_lines == 1
+            and self.control_events_delivered == 1
+        )
         native_conserved = (self.events_received == self.events_delivered + self.write_errors)
         self.transport_gap_events = max(0, self.events_delivered - self._gen_behavioral_lines)
         py_matched = (
@@ -621,22 +734,30 @@ class EbpfWrapMonitor:
             and self._gen_behavioral_lines == (self.py_events_accepted + self.py_json_parse_errors + self.py_unknown_records)
         )
 
+        self.control_reconciled = bool(
+            control_conserved and msg["enrolled"]
+            and msg["target_pid"] == self._target_pid
+            and msg["target_start_ns"] == self._target_start_ns
+            and self._startup_phase == "RELEASE_CONFIRMED"
+        )
+        self.shutdown_reconciled = bool(
+            self.control_reconciled and native_conserved and py_matched
+            and self._stdout_eof and self._stderr_eof and not self._gen_closure_invalid
+            and self.producer_quiesced and self.stats_ok and self.drain_ok
+            and self.collector_error is None and type(self.collector_rc) is int
+            and self.collector_rc == 0 and self.cleanup_complete and not self._shutdown_cancelled
+        )
+        # Reserve failures count dropped ring records. The remaining terms are
+        # disjoint stages of behavioral delivery. Map failures, incomplete
+        # syscall correlation, and malformed native records have unknown coverage.
         self.known_min_loss = (
-            self.ringbuf_drops
-            + self.map_insert_fails
-            + self.inflight_drops
-            + self.invalid_records
-            + self.write_errors
-            + self.py_json_parse_errors
-            + self.py_unknown_records
+            (self.ringbuf_drops if self.control_reconciled and self.stats_ok else 0)
+            + self.write_errors + self.py_json_parse_errors + self.py_unknown_records
             + self.transport_gap_events
         )
-        self.shutdown_reconciled = bool(native_conserved and py_matched)
-        self.total_loss_known = bool(
-            not self.historical_coverage_degraded
-            and self.shutdown_reconciled
-            and self.collector_rc in (0, None)
-        )
+        if self.map_insert_fails or self.inflight_drops or self.invalid_records:
+            self.historical_coverage_degraded = True
+        self.total_loss_known = self.shutdown_reconciled and not self.historical_coverage_degraded
         if not self.total_loss_known:
             self.loss_status = "unknown"
         elif self.known_min_loss > 0:
@@ -644,90 +765,119 @@ class EbpfWrapMonitor:
         else:
             self.loss_status = "known_zero"
 
-    async def _handle_runtime_crash(self, proc: asyncio.subprocess.Process) -> None:
-        """Record permanent monitoring degradation without automatic recovery."""
-        async with self._lifecycle_lock:
-            if self._stopping or self.state in (STATE_STOPPING, STATE_STOPPED, STATE_FAILED):
-                return
+    async def _handle_runtime_crash(self, proc: Optional[asyncio.subprocess.Process]) -> None:
+        """Record permanent monitoring degradation without re-attachment."""
+        if self._stopping or self.historical_coverage_degraded:
+            return
+        self.collector_rc = proc.returncode if proc is not None else None
+        self.state = STATE_DEGRADED
+        self.historical_coverage_degraded = True
+        self.loss_status = "unknown"
+        reason = f"collector_exited_unexpectedly_rc_{self.collector_rc}"
+        self.observation_gaps.append({"start_ts": time.time(), "end_ts": None, "reason": reason})
+        if self.on_degraded_fn:
             try:
-                rc = await asyncio.wait_for(proc.wait(), timeout=1.0)
-            except asyncio.TimeoutError:
-                rc = proc.returncode
-            self.collector_rc = rc
-            self.state = STATE_DEGRADED
-            self.historical_coverage_degraded = True
-            self.loss_status = "unknown"
-            gap = {"start_ts": time.time(), "end_ts": None, "reason": f"collector_exited_unexpectedly_rc_{rc}"}
-            self.observation_gaps.append(gap)
-
-            if self.on_degraded_fn:
-                try:
-                    self.on_degraded_fn(gap["reason"], self.loss_status)
-                except Exception:
-                    pass
+                self.on_degraded_fn(reason, self.loss_status)
+            except Exception:
+                pass
 
     async def stop(self) -> dict[str, Any]:
-        """Gracefully stop collector, wait for stdout+stderr EOF, and reconcile closure."""
+        """Wait for one bounded shutdown operation, even under repeated cancellation."""
         self._stopping = True
-        async with self._lifecycle_lock:
-            if self.state not in (STATE_FAILED, STATE_STOPPED):
+        if self._stop_task is None:
+            self._stop_task = asyncio.create_task(self._stop_owned())
+        cancelled = False
+        while not self._stop_task.done():
+            try:
+                await asyncio.shield(self._stop_task)
+            except asyncio.CancelledError:
+                cancelled = True
+                self._shutdown_cancelled = True
+        self._stop_task.result()
+        if cancelled:
+            self._reconcile_generation_shutdown()
+            raise asyncio.CancelledError
+        return self.get_health()
+
+    async def _stop_owned(self) -> dict[str, Any]:
+        try:
+            if self.state != STATE_FAILED:
                 self.state = STATE_STOPPING
-
+            if self._spawn_task is not None and not self._spawn_task.done():
+                done, _ = await asyncio.wait([self._spawn_task], timeout=2.0)
+                if not done:
+                    self.cleanup_complete = False
+                    self._spawn_task.cancel()
+            if self._barrier_proc is not None:
+                rc = await self._reap_proc(self._barrier_proc)
+                self._close_process_transport(self._barrier_proc)
+                if rc is not None:
+                    self._barrier_proc = None
             if self._proc is not None:
-                if self._proc.returncode is None:
-                    try:
-                        self._proc.send_signal(signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                try:
-                    await asyncio.wait_for(self._proc.wait(), timeout=5.0)
-                except asyncio.TimeoutError:
-                    try:
-                        self._proc.kill()
-                    except ProcessLookupError:
-                        pass
-                    await self._proc.wait()
-                self.collector_rc = self._proc.returncode
-                self._proc = None
+                self.collector_rc = await self._reap_proc(self._proc, grace=5.0)
 
-            for task in (self._reader_task, self._stderr_task):
-                if task is not None:
-                    try:
-                        await asyncio.wait_for(task, timeout=2.0)
-                    except (asyncio.TimeoutError, asyncio.CancelledError):
+            readers = [task for task in (self._reader_task, self._stderr_task) if task is not None]
+            if readers:
+                done, pending = await asyncio.wait(readers, timeout=2.0)
+                for task in done:
+                    if task.cancelled() or task.exception() is not None:
+                        self._gen_closure_invalid = True
+                if pending:
+                    self._gen_closure_invalid = True
+                    for task in pending:
                         task.cancel()
-                        try:
-                            await task
-                        except (asyncio.CancelledError, Exception):
-                            pass
+                    _, still_pending = await asyncio.wait(pending, timeout=.5)
+                    self.cleanup_complete &= not still_pending
+            if self._proc is not None:
+                self._close_process_transport(self._proc)
+                if self.collector_rc is not None:
+                    self._proc = None
+            if self._spawn_task is not None and self._spawn_task.done() and not self._spawn_task.cancelled():
+                self._spawn_task.exception()
             self._reader_task = None
             self._stderr_task = None
-
-            self._reconcile_generation_shutdown()
+        finally:
             self._cleanup_sync_files()
-
-            if self.state != STATE_FAILED:
-                self.state = STATE_STOPPED
-
-            return self.get_health()
+        if self.state != STATE_FAILED:
+            self.state = STATE_STOPPED
+        self._reconcile_generation_shutdown()
+        return self.get_health()
 
     def _cleanup_sync_files(self) -> None:
-        for fd_attr in ("_pid_rd_fd", "_go_rd_fd", "_ack_rd_fd"):
+        for fd_attr in ("_pid_rd_fd", "_go_rd_fd", "_barrier_pidfd", "_collector_pidfd"):
             fd = getattr(self, fd_attr, None)
             if fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
-                    pass
+                    self.cleanup_complete = False
                 setattr(self, fd_attr, None)
-        if self._sync_dir and os.path.exists(self._sync_dir):
-            shutil.rmtree(self._sync_dir, ignore_errors=True)
+        if self._sync_dir:
+            try:
+                shutil.rmtree(self._sync_dir)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                self.cleanup_complete = False
+                return
             self._sync_dir = None
 
     def get_health(self) -> dict[str, Any]:
         return {
             "record_type": "reconciled_collector_closure",
+            "schema_version": 1,
+            "phase": "closed" if self._stopping else "running",
             "backend": "ebpf",
+            "target_pid": self._target_pid,
+            "target_start_ns": self._target_start_ns,
+            "release_confirmed": self._startup_phase == "RELEASE_CONFIRMED",
+            "cleanup_complete": self.cleanup_complete,
+            "control_reconciled": self.control_reconciled,
+            "native_control_events_delivered": self.control_events_delivered,
+            "py_control_events_accepted": self._gen_enrolled_valid,
+            "producer_quiesced": self.producer_quiesced,
+            "collector_error": self.collector_error,
+            "native_artifacts": self.native_artifacts,
             "session_id": self.session_id,
             "generation_id": self._generation_id,
             "state": self.state,

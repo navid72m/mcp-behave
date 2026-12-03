@@ -881,9 +881,9 @@ async def run_proxy(
 
             if ebpf_monitor is not None:
                 try:
-                    await ebpf_monitor.start_and_release(timeout=5.0)
-                    tracing_status = "active"
-                    tracing_reason = "ebpf_ready"
+                    await ebpf_monitor.start_and_release(timeout=5.0, barrier_proc=child_proc)
+                    tracing_status = "partial" if ebpf_monitor.historical_coverage_degraded else "active"
+                    tracing_reason = "ebpf_degraded" if tracing_status == "partial" else "ebpf_ready"
                 except Exception as exc:
                     print(f"mcp-behave wrap: eBPF startup failed (fail-closed): {exc}", file=sys.stderr)
                     await terminate_process_group(child_proc, grace_period=1.0)
@@ -1133,14 +1133,7 @@ async def run_proxy(
         ebpf_health: Optional[Dict[str, Any]] = None
         if ebpf_monitor is not None:
             ebpf_health = await ebpf_monitor.stop()
-            dropped_total = (
-                ebpf_health.get("ringbuf_drops", 0)
-                + ebpf_health.get("map_insert_fails", 0)
-                + ebpf_health.get("inflight_drops", 0)
-                + ebpf_health.get("invalid_records", 0)
-                + ebpf_health.get("write_errors", 0)
-                + ebpf_health.get("unknown_records", 0)
-            )
+            dropped_total = ebpf_health["known_min_loss"]
             if ebpf_health.get("historical_coverage_degraded") or ebpf_health.get("loss_status") != "known_zero":
                 tracing_status = "partial"
             final_os_payload = dict(ebpf_health)
@@ -1268,14 +1261,10 @@ async def run_proxy(
         return exit_code
     finally:
         if ebpf_monitor is not None:
-            if ebpf_monitor._proc is not None and ebpf_monitor._proc.returncode is None:
-                _close("ebpf_monitor_sync_cleanup", ebpf_monitor._cleanup_sync_files)
-                try:
-                    await asyncio.wait_for(ebpf_monitor.stop(), timeout=3.0)
-                except Exception:
-                    pass
-            else:
-                _close("ebpf_monitor_sync_cleanup", ebpf_monitor._cleanup_sync_files)
+            try:
+                await ebpf_monitor.stop()
+            except Exception as exc:
+                _incomplete("eBPF collector cleanup", exc)
         if tracer_server is not None:
             _finalize_tracer_drain()
             if os.path.lexists(tracer_server.sock_path):
