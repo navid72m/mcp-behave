@@ -746,11 +746,14 @@ async def run_proxy(
                     nonlocal tracing_status, tracing_reason
                     tracing_status = "partial"
                     tracing_reason = reason
-                    print(
-                        f"mcp-behave wrap: WARNING eBPF collector degraded ({reason}, loss_status={loss_status}); "
-                        "MCP forwarding continues with degraded observation coverage.",
-                        file=sys.stderr,
-                    )
+                    if enforce and fail_mode == "fail-closed":
+                        _trigger_fail_closed(f"ebpf_degraded:{reason}")
+                    else:
+                        print(
+                            f"mcp-behave wrap: WARNING eBPF collector degraded ({reason}, loss_status={loss_status}); "
+                            "MCP forwarding continues with degraded observation coverage.",
+                            file=sys.stderr,
+                        )
                     gap_evt = BehavioralEvent(
                         event="blind_spot",
                         session_id=session_id,
@@ -996,7 +999,7 @@ async def run_proxy(
                 payload={
                     "status": tracing_status,
                     "reason": tracing_reason,
-                    "backend": "interposition" if tracing_status in ("active", "partial") else None,
+                    "backend": ("ebpf" if use_ebpf else "interposition") if tracing_status in ("active", "partial") else None,
                 },
             )
             await bus.publish(os_event)

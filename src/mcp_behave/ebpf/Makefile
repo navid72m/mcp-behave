@@ -36,8 +36,8 @@ $(VMLINUX_H): $(BTF_DUMPER)
 $(BPF_OBJ): $(BPF_SRC) bpf/mcp_behave.h $(VMLINUX_H) | $(BUILD_DIR)
 	$(CLANG) $(BPF_CFLAGS) -I$(BUILD_DIR) -Ibpf -c $(BPF_SRC) -o $@
 
-$(COLLECTOR_BIN): collector.c bpf/mcp_behave.h | $(BUILD_DIR)
-	$(CC) $(CFLAGS) $< -lbpf -lelf -lz -o $@
+$(COLLECTOR_BIN): collector.c bpf/mcp_behave.h $(BPF_OBJ) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -DMCP_TRUSTED_BPF_SHA256=\"$$(sha256sum $(BPF_OBJ) | awk '{print $$1}')\" $< -lbpf -lelf -lz -o $@
 
 clean:
 	rm -rf $(BUILD_DIR)

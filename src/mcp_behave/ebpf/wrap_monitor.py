@@ -50,21 +50,32 @@ def parse_ebpf_json_record(
     """Convert a single NDJSON record from mcp-behave-ebpf-collector into a BehavioralEvent."""
     ev_type = rec.get("event")
     ts_ns = rec.get("timestamp_ns")
-    mono_ts = ts_ns / 1_000_000_000.0 if ts_ns else time.monotonic()
-    wall_ts = (mono_ts + mono_to_wall_offset) if (ts_ns and mono_to_wall_offset is not None) else time.time()
-    extra = {
+    has_ts = isinstance(ts_ns, int) and not isinstance(ts_ns, bool) and ts_ns > 0
+    mono_ts = (ts_ns / 1_000_000_000.0) if has_ts else None
+    wall_ts = (mono_ts + mono_to_wall_offset) if (mono_ts is not None and mono_to_wall_offset is not None) else time.time()
+    rc = rec.get("return_code")
+    is_pending = (ev_type in ("network_connect", "unix_socket_connect") and rc == -115)
+    is_failed = isinstance(rc, int) and rc < 0 and not is_pending
+    is_attempt = bool(rec.get("attempt", 0)) or is_pending or is_failed
+    extra: dict[str, Any] = {
         "tid": rec.get("tid"),
-        "attempt": bool(rec.get("attempt", 0)),
+        "attempt": is_attempt,
+        "pending": is_pending,
+        "failed": is_failed,
         "truncated": bool(rec.get("truncated", 0)),
         "schema_version": rec.get("schema_version"),
-        "monotonic_ts": mono_ts,
     }
+    if mono_ts is not None:
+        extra["monotonic_ts"] = mono_ts
 
     if ev_type == "file_open":
         flags_int = int(rec.get("flags", 0))
         is_write = bool(flags_int & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND))
+        extra["write_intent"] = is_write
+        # Only successful open with write intent is classified as file_write; failed attempts stay file_open with attempt/failed metadata
+        evt_kind = EVENT_FILE_WRITE if (is_write and not is_failed) else EVENT_FILE_OPEN
         return BehavioralEvent(
-            event=EVENT_FILE_WRITE if is_write else EVENT_FILE_OPEN,
+            event=evt_kind,
             pid=rec.get("pid"),
             process=rec.get("comm"),
             target=rec.get("path"),
@@ -223,12 +234,23 @@ class EbpfWrapMonitor:
         self._target_identity: Optional[tuple[int, int]] = None
 
         self.events_received: int = 0
+        self.events_delivered: int = 0
         self.ringbuf_drops: int = 0
         self.map_insert_fails: int = 0
         self.inflight_drops: int = 0
         self.invalid_records: int = 0
+        self.write_errors: int = 0
+        self.unknown_records: int = 0
+        self.known_min_loss: int = 0
+        self.total_loss_known: bool = False
+        self.stats_ok: bool = False
+        self.drain_ok: bool = False
         self.collector_rc: Optional[int] = None
         self.shutdown_reconciled: bool = False
+        self._generation_id: int = 0
+        self._gen_events_delivered: int = 0
+        self._gen_count_matched: bool = True
+        self._lifecycle_lock = asyncio.Lock()
 
         self._sync_dir: Optional[str] = None
         self._pid_fifo: Optional[str] = None
@@ -237,6 +259,7 @@ class EbpfWrapMonitor:
         self._go_rd_fd: Optional[int] = None
 
         self._target_pid: Optional[int] = None
+        self._target_pidfd: Optional[int] = None
         self._collector_bin: Optional[str] = None
         self._bpf_obj: Optional[str] = None
         self._proc: Optional[asyncio.subprocess.Process] = None
@@ -272,18 +295,26 @@ class EbpfWrapMonitor:
         self._go_rd_fd = os.open(self._go_fifo, os.O_RDONLY | os.O_NONBLOCK)
 
         barrier_bin = os.path.join(os.path.dirname(self._collector_bin), "mcp-behave-ebpf-barrier")
-        if os.path.isfile(barrier_bin) and os.access(barrier_bin, os.X_OK):
-            return [barrier_bin, self._pid_fifo, self._go_fifo, "--", *server_cmd]
-        return [sys.executable, "-m", "mcp_behave.ebpf.barrier", self._pid_fifo, self._go_fifo, "--", *server_cmd]
+        if not (os.path.isfile(barrier_bin) and os.access(barrier_bin, os.X_OK)):
+            self.state = STATE_FAILED
+            raise RuntimeError(
+                "Requested tracer 'ebpf' is unavailable: native pre-exec barrier "
+                "'mcp-behave-ebpf-barrier' is missing or not executable."
+            )
+        return [barrier_bin, self._pid_fifo, self._go_fifo, "--", *server_cmd]
 
     async def _spawn_collector(self, pids: list[int]) -> None:
         assert self._collector_bin and self._bpf_obj
+        self._generation_id += 1
+        gen_id = self._generation_id
+        self._gen_events_delivered = 0
         pid_arg = ",".join(str(p) for p in pids)
+        cmd = [self._collector_bin]
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            cmd.extend(["--bpf-obj", self._bpf_obj])
+        cmd.extend(["--pid", pid_arg, "--out", "-", "--generation-id", str(gen_id)])
         proc = await asyncio.create_subprocess_exec(
-            self._collector_bin,
-            "--bpf-obj", self._bpf_obj,
-            "--pid", pid_arg,
-            "--out", "-",
+            *cmd,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -306,13 +337,13 @@ class EbpfWrapMonitor:
             if line.startswith("{"):
                 try:
                     msg = json.loads(line)
-                    if msg.get("ready") is True:
+                    if msg.get("ready") is True and msg.get("pid") == pids[0]:
                         ready = True
                         break
                 except json.JSONDecodeError:
                     pass
 
-        if not ready:
+        if not ready or self._stopping:
             if proc.returncode is None:
                 proc.terminate()
                 try:
@@ -320,11 +351,13 @@ class EbpfWrapMonitor:
                 except asyncio.TimeoutError:
                     proc.kill()
                     await proc.wait()
+            if self._stopping:
+                raise RuntimeError("eBPF monitor stopping during collector readiness")
             raise RuntimeError(f"eBPF collector failed readiness: {' | '.join(err_lines)}")
 
         self._proc = proc
         self._reader_task = asyncio.create_task(self._consume_stdout(proc))
-        self._stderr_task = asyncio.create_task(self._consume_stderr(proc))
+        self._stderr_task = asyncio.create_task(self._consume_stderr(proc, gen_id))
 
     async def start_and_release(self, timeout: float = 5.0) -> int:
         """Wait for barrier PID, start collector until ACTIVE, then release target."""
@@ -336,11 +369,22 @@ class EbpfWrapMonitor:
         pid_future: asyncio.Future[bytes] = loop.create_future()
         rd_fd = self._pid_rd_fd
 
+        pid_chunks: list[bytes] = []
+
         def _on_pid() -> None:
             try:
                 data = os.read(rd_fd, 64)
-                if data and not pid_future.done():
-                    pid_future.set_result(data)
+                if data:
+                    pid_chunks.append(data)
+                    joined = b"".join(pid_chunks)
+                    if b"\n" in joined and not pid_future.done():
+                        pid_future.set_result(joined)
+                elif not pid_future.done():
+                    joined = b"".join(pid_chunks)
+                    if joined.strip():
+                        pid_future.set_result(joined)
+                    else:
+                        pid_future.set_exception(RuntimeError("eBPF barrier closed PID FIFO without PID"))
             except BlockingIOError:
                 pass
             except Exception as exc:
@@ -363,7 +407,16 @@ class EbpfWrapMonitor:
 
         target_pid = int(pid_bytes.decode("utf-8").strip())
         self._target_pid = target_pid
+        if hasattr(os, "pidfd_open"):
+            try:
+                self._target_pidfd = os.pidfd_open(target_pid, 0)
+            except OSError as exc:
+                self.state = STATE_FAILED
+                raise RuntimeError(f"eBPF target PID {target_pid} disappeared before registration: {exc}") from exc
         self._target_identity = _read_proc_identity(target_pid)
+        if self._target_identity is None:
+            self.state = STATE_FAILED
+            raise RuntimeError(f"eBPF target PID {target_pid} identity unavailable before registration")
 
         try:
             await self._spawn_collector([target_pid])
@@ -404,6 +457,11 @@ class EbpfWrapMonitor:
                 except json.JSONDecodeError:
                     self.invalid_records += 1
                     continue
+                if not isinstance(rec, dict):
+                    self.invalid_records += 1
+                    continue
+                self._gen_events_delivered += 1
+                self.events_delivered += 1
                 evt = parse_ebpf_json_record(
                     rec,
                     session_id=self.session_id,
@@ -412,16 +470,22 @@ class EbpfWrapMonitor:
                 )
                 if evt is not None:
                     self.on_event_fn(evt)
+                else:
+                    self.unknown_records += 1
         except asyncio.CancelledError:
             raise
         except Exception:
-            pass
+            self.invalid_records += 1
 
         # Unexpected EOF while not stopping -> runtime collector crash!
         if not self._stopping and self.state == STATE_ACTIVE:
             await self._handle_runtime_crash(proc)
 
-    async def _consume_stderr(self, proc: asyncio.subprocess.Process) -> None:
+    @staticmethod
+    def _is_valid_nonneg_int(val: Any) -> bool:
+        return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+    async def _consume_stderr(self, proc: asyncio.subprocess.Process, expected_gen_id: int = 1) -> None:
         assert proc.stderr is not None
         try:
             while True:
@@ -432,114 +496,175 @@ class EbpfWrapMonitor:
                 if line.startswith("{"):
                     try:
                         msg = json.loads(line)
-                        if msg.get("shutdown") is True:
-                            self.shutdown_reconciled = True
-                            self.events_received += int(msg.get("events_received", 0))
-                            self.ringbuf_drops += int(msg.get("ringbuf_drops", 0))
-                            self.map_insert_fails += int(msg.get("map_insert_fails", 0))
-                            self.inflight_drops += int(msg.get("inflight_drops", 0))
-                            self.invalid_records += int(msg.get("invalid_records", 0))
                     except json.JSONDecodeError:
-                        pass
+                        self.invalid_records += 1
+                        continue
+                    if not isinstance(msg, dict):
+                        self.invalid_records += 1
+                        continue
+                    if msg.get("shutdown") is True:
+                        req_ints = (
+                            "events_received",
+                            "events_delivered",
+                            "ringbuf_drops",
+                            "map_insert_fails",
+                            "inflight_drops",
+                            "invalid_records",
+                            "write_errors",
+                        )
+                        if (
+                            msg.get("generation_id") == expected_gen_id
+                            and msg.get("stats_ok") is True
+                            and msg.get("drain_ok") is True
+                            and all(self._is_valid_nonneg_int(msg.get(k)) for k in req_ints)
+                        ):
+                            self.stats_ok = True
+                            self.drain_ok = True
+                            self.events_received += msg["events_received"]
+                            self.ringbuf_drops += msg["ringbuf_drops"]
+                            self.map_insert_fails += msg["map_insert_fails"]
+                            self.inflight_drops += msg["inflight_drops"]
+                            self.invalid_records += msg["invalid_records"]
+                            self.write_errors += msg["write_errors"]
+                            if msg["events_delivered"] != self._gen_events_delivered or msg["events_received"] != msg["events_delivered"] + msg["write_errors"]:
+                                self._gen_count_matched = False
+                            else:
+                                self.shutdown_reconciled = True
+                        else:
+                            self.shutdown_reconciled = False
+                            self._gen_count_matched = False
         except asyncio.CancelledError:
             raise
         except Exception:
-            pass
+            self.shutdown_reconciled = False
 
     async def _handle_runtime_crash(self, proc: asyncio.subprocess.Process) -> None:
-        try:
-            rc = await asyncio.wait_for(proc.wait(), timeout=1.0)
-        except asyncio.TimeoutError:
-            rc = proc.returncode
-        self.collector_rc = rc
-        self.state = STATE_DEGRADED
-        self.historical_coverage_degraded = True
-        self.loss_status = "unknown"
-        gap = {"start_ts": time.time(), "end_ts": None, "reason": f"collector_exited_unexpectedly_rc_{rc}"}
-        self.observation_gaps.append(gap)
-
-        if self.on_degraded_fn:
+        async with self._lifecycle_lock:
+            if self._stopping or self.state in (STATE_STOPPING, STATE_STOPPED, STATE_FAILED):
+                return
             try:
-                self.on_degraded_fn(gap["reason"], self.loss_status)
-            except Exception:
-                pass
+                rc = await asyncio.wait_for(proc.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                rc = proc.returncode
+            self.collector_rc = rc
+            self.state = STATE_DEGRADED
+            self.historical_coverage_degraded = True
+            self.loss_status = "unknown"
+            gap = {"start_ts": time.time(), "end_ts": None, "reason": f"collector_exited_unexpectedly_rc_{rc}"}
+            self.observation_gaps.append(gap)
 
-        # Bounded recovery if target identity is verified intact
-        if self._target_pid and self.recovery_attempts < self.max_recoveries:
-            cur_id = _read_proc_identity(self._target_pid)
-            identity_ok = (
-                cur_id is not None
-                and self._target_identity is not None
-                and cur_id == self._target_identity
-            )
-            if identity_ok:
-                self.state = STATE_RECOVERING
-                self.recovery_attempts += 1
-                self.recovered_scope_uncertain = True
+            if self.on_degraded_fn:
                 try:
-                    pids = _discover_descendant_pids(self._target_pid, self._target_identity)
-                    await self._spawn_collector(pids)
-                    gap["end_ts"] = time.time()
-                    self.state = STATE_ACTIVE
-                    # historical_coverage_degraded & recovered_scope_uncertain remain True permanently!
-                    if self.on_recovered_fn:
-                        self.on_recovered_fn(self.recovery_attempts)
-                    return
+                    self.on_degraded_fn(gap["reason"], self.loss_status)
                 except Exception:
+                    pass
+
+            # Bounded recovery if target identity (and pidfd if open) is verified intact
+            if self._target_pid and self.recovery_attempts < self.max_recoveries and not self._stopping:
+                pidfd_alive = True
+                if self._target_pidfd is not None:
+                    import select
+                    p = select.poll()
+                    p.register(self._target_pidfd, select.POLLIN)
+                    if p.poll(0):
+                        pidfd_alive = False
+                cur_id = _read_proc_identity(self._target_pid) if pidfd_alive else None
+                identity_ok = (
+                    pidfd_alive
+                    and cur_id is not None
+                    and self._target_identity is not None
+                    and cur_id == self._target_identity
+                )
+                if identity_ok:
+                    self.state = STATE_RECOVERING
+                    self.recovery_attempts += 1
+                    self.recovered_scope_uncertain = True
+                    try:
+                        pids = _discover_descendant_pids(self._target_pid, self._target_identity)
+                        await self._spawn_collector(pids)
+                        if self._stopping:
+                            self.state = STATE_STOPPING
+                            return
+                        gap["end_ts"] = time.time()
+                        self.state = STATE_ACTIVE
+                        # historical_coverage_degraded & recovered_scope_uncertain remain True permanently!
+                        if self.on_recovered_fn:
+                            self.on_recovered_fn(self.recovery_attempts)
+                        return
+                    except Exception:
+                        self.state = STATE_FAILED
+                        return
+                else:
+                    self.recovered_scope_uncertain = True
                     self.state = STATE_FAILED
-                    return
             else:
-                self.recovered_scope_uncertain = True
                 self.state = STATE_FAILED
-        else:
-            self.state = STATE_FAILED
 
     async def stop(self) -> dict[str, Any]:
         """Gracefully stop collector, drain remaining events, and reconcile loss counters."""
         self._stopping = True
-        if self.state not in (STATE_FAILED, STATE_STOPPED):
-            self.state = STATE_STOPPING
+        async with self._lifecycle_lock:
+            if self.state not in (STATE_FAILED, STATE_STOPPED):
+                self.state = STATE_STOPPING
 
-        if self._proc is not None:
-            if self._proc.returncode is None:
+            if self._proc is not None:
+                if self._proc.returncode is None:
+                    try:
+                        self._proc.send_signal(signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
                 try:
-                    self._proc.send_signal(signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            try:
-                await asyncio.wait_for(self._proc.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                try:
-                    self._proc.kill()
-                except ProcessLookupError:
-                    pass
-                await self._proc.wait()
-            self.collector_rc = self._proc.returncode
+                    await asyncio.wait_for(self._proc.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    try:
+                        self._proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    await self._proc.wait()
+                self.collector_rc = self._proc.returncode
+                self._proc = None
 
-        for task in (self._reader_task, self._stderr_task):
-            if task is not None:
-                try:
-                    await asyncio.wait_for(task, timeout=2.0)
-                except (asyncio.TimeoutError, asyncio.CancelledError):
-                    task.cancel()
+            for task in (self._reader_task, self._stderr_task):
+                if task is not None:
+                    try:
+                        await asyncio.wait_for(task, timeout=2.0)
+                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                        task.cancel()
+            self._reader_task = None
+            self._stderr_task = None
 
-        self._cleanup_sync_files()
+            self._cleanup_sync_files()
 
-        if self.state != STATE_FAILED:
-            self.state = STATE_STOPPED
+            if self.state != STATE_FAILED:
+                self.state = STATE_STOPPED
 
-        drops = self.ringbuf_drops + self.map_insert_fails + self.inflight_drops + self.invalid_records
-        if self.historical_coverage_degraded or not self.shutdown_reconciled or self.collector_rc not in (0, None):
-            self.loss_status = "unknown"
-        elif drops > 0:
-            self.loss_status = "known_nonzero"
-        else:
-            self.loss_status = "known_zero"
+            self.known_min_loss = (
+                self.ringbuf_drops
+                + self.map_insert_fails
+                + self.inflight_drops
+                + self.invalid_records
+                + self.write_errors
+                + self.unknown_records
+            )
+            self.total_loss_known = (
+                not self.historical_coverage_degraded
+                and self.shutdown_reconciled
+                and self.stats_ok
+                and self.drain_ok
+                and self._gen_count_matched
+                and self.collector_rc in (0, None)
+            )
+            if not self.total_loss_known:
+                self.loss_status = "unknown"
+            elif self.known_min_loss > 0:
+                self.loss_status = "known_nonzero"
+            else:
+                self.loss_status = "known_zero"
 
-        return self.get_health()
+            return self.get_health()
 
     def _cleanup_sync_files(self) -> None:
-        for fd_attr in ("_pid_rd_fd", "_go_rd_fd"):
+        for fd_attr in ("_pid_rd_fd", "_go_rd_fd", "_target_pidfd"):
             fd = getattr(self, fd_attr, None)
             if fd is not None:
                 try:
@@ -559,12 +684,19 @@ class EbpfWrapMonitor:
             "recovered_scope_uncertain": self.recovered_scope_uncertain,
             "observation_gaps": list(self.observation_gaps),
             "loss_status": self.loss_status,
+            "known_min_loss": self.known_min_loss,
+            "total_loss_known": self.total_loss_known,
             "shutdown_reconciled": self.shutdown_reconciled,
+            "stats_ok": self.stats_ok,
+            "drain_ok": self.drain_ok,
             "collector_rc": self.collector_rc,
             "recovery_attempts": self.recovery_attempts,
             "events_received": self.events_received,
+            "events_delivered": self.events_delivered,
             "ringbuf_drops": self.ringbuf_drops,
             "map_insert_fails": self.map_insert_fails,
             "inflight_drops": self.inflight_drops,
             "invalid_records": self.invalid_records,
+            "write_errors": self.write_errors,
+            "unknown_records": self.unknown_records,
         }

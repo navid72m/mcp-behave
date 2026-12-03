@@ -115,6 +115,7 @@ class AttributionEngine:
         self._evicted_read_only_tools: Dict[str, float] = {}
         self._evicted_closed_world_tools: Dict[str, float] = {}
         self._eviction_uncertainty_active: bool = False
+        self._unfinished_eviction_active: bool = False
         self._evicted_read_only_ever: bool = False
         self._evicted_closed_world_ever: bool = False
         self._evicted_policy_overflow: bool = False
@@ -147,6 +148,7 @@ class AttributionEngine:
     def _track_evicted_policies_locked(self, ctx: ToolCallContext, now: float) -> None:
         self._last_eviction_ts = now
         self._eviction_uncertainty_active = True
+        self._unfinished_eviction_active = True
         if ctx.annotations.get("readOnlyHint", False):
             self._evicted_read_only_ever = True
             if ctx.tool_name not in self._evicted_read_only_tools and len(self._evicted_read_only_tools) >= self.max_evicted_policies:
@@ -314,7 +316,7 @@ class AttributionEngine:
             self._evicted_read_only_tools.clear()
             self._evicted_closed_world_tools.clear()
             self._last_eviction_ts = None
-            return had_recoverable_gap and not self._telemetry_gap_active
+            return had_recoverable_gap and not self._telemetry_gap_active and not self._unfinished_eviction_active
 
     def _should_emit_gap_locked(self, reason: str, now: float) -> bool:
         """Rate-limit attribution_incomplete notifications per reason to prevent telemetry amplification."""
@@ -612,6 +614,7 @@ class AttributionEngine:
             prior_evictions = self.evicted_stale_calls + self.evicted_overflow_calls
             has_eviction_uncertainty = (
                 self._eviction_uncertainty_active
+                or self._unfinished_eviction_active
                 or self._last_eviction_ts is not None
                 or bool(self._evicted_read_only_tools)
                 or bool(self._evicted_closed_world_tools)
@@ -619,11 +622,16 @@ class AttributionEngine:
             degraded = has_eviction_uncertainty or self._unparseable_gap_active or self._telemetry_gap_active or ordering_uncertain
             if ordering_uncertain:
                 event.payload["protocol_boundary_pending"] = True
+            for k in ("attempt", "pending", "failed", "write_intent", "truncated"):
+                if event.extra and k in event.extra and event.extra[k]:
+                    event.payload[k] = event.extra[k]
+            if event.return_code is not None:
+                event.payload["return_code"] = event.return_code
 
             event.server_id = self.server_id
             obs_mono = (event.extra or {}).get("monotonic_ts")
 
-            if isinstance(obs_mono, (int, float)):
+            if isinstance(obs_mono, (int, float)) and not isinstance(obs_mono, bool):
                 active_matches = [c for c in active if c.start_mono <= obs_mono]
                 completed_matches = [
                     c for c in self._completed_calls

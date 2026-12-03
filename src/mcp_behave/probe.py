@@ -1928,18 +1928,16 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
             ebpf_collector = EbpfCollector()
             col_bin, _ = find_ebpf_artifacts()
             barrier_bin = os.path.join(os.path.dirname(col_bin), "mcp-behave-ebpf-barrier") if col_bin else ""
-            if os.path.isfile(barrier_bin) and os.access(barrier_bin, os.X_OK):
-                params = StdioServerParameters(
-                    command=barrier_bin,
-                    args=[ebpf_pid_fifo, ebpf_go_fifo, "--", *server_cmd],
-                    env=cleaned_env,
+            if not (os.path.isfile(barrier_bin) and os.access(barrier_bin, os.X_OK)):
+                raise RuntimeError(
+                    "Requested tracer 'ebpf' is unavailable: native pre-exec barrier "
+                    "'mcp-behave-ebpf-barrier' is missing or not executable."
                 )
-            else:
-                params = StdioServerParameters(
-                    command=sys.executable,
-                    args=["-m", "mcp_behave.ebpf.barrier", ebpf_pid_fifo, ebpf_go_fifo, "--", *server_cmd],
-                    env=cleaned_env,
-                )
+            params = StdioServerParameters(
+                command=barrier_bin,
+                args=[ebpf_pid_fifo, ebpf_go_fifo, "--", *server_cmd],
+                env=cleaned_env,
+            )
         elif syscalls_available:
             params = StdioServerParameters(command=trace_cmd[0], args=trace_cmd[1:],
                                            env=cleaned_env)

@@ -217,6 +217,15 @@ int handle_process_exit(struct trace_event_raw_sched_process_template *ctx) {
         bpf_map_delete_elem(&target_pids, &tid);
     }
     bpf_map_delete_elem(&target_pids, &tgid);
+    __u32 zero = 0;
+    struct pidns_config *cfg = bpf_map_lookup_elem(&pidns_cfg, &zero);
+    if (cfg && cfg->enabled) {
+        struct bpf_pidns_info nsdata = {};
+        if (bpf_get_ns_current_pid_tgid(cfg->dev, cfg->ino, &nsdata, sizeof(nsdata)) == 0) {
+            __u32 ns_tgid = nsdata.tgid;
+            bpf_map_delete_elem(&target_ns_pids, &ns_tgid);
+        }
+    }
 
     struct mcp_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
     if (!evt) {

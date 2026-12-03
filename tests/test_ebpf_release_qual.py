@@ -82,7 +82,7 @@ def test_collector_rejects_symlink_and_world_writable_bpf_obj(tmp_path):
     os.chmod(ww, 0o666)
     r_ww = subprocess.run([col_bin, "--bpf-obj", str(ww), "--pid", str(os.getpid())], capture_output=True, text=True)
     assert r_ww.returncode != 0
-    assert "writable" in r_ww.stderr.lower()
+    assert "untrusted" in r_ww.stderr.lower() or "permission denied" in r_ww.stderr.lower()
 
 
 def test_malformed_telemetry_marks_nonzero_loss():
@@ -106,7 +106,7 @@ def test_malformed_telemetry_marks_nonzero_loss():
     class FakeProc:
         returncode = None
         stdout = FakeStdout([b"not-valid-json\n", b"{truncated\n"], stop_ev)
-        stderr = FakeStdout([b'{"shutdown":true,"events_received":0,"ringbuf_drops":0,"map_insert_fails":0,"inflight_drops":0,"invalid_records":0}\n'], stop_ev)
+        stderr = FakeStdout([b'{"shutdown":true,"generation_id":1,"events_received":0,"events_delivered":0,"ringbuf_drops":0,"map_insert_fails":0,"inflight_drops":0,"invalid_records":0,"write_errors":0,"stats_ok":true,"drain_ok":true}\n'], stop_ev)
         def send_signal(self, sig):
             self.returncode = 0
             stop_ev.set()
@@ -117,7 +117,7 @@ def test_malformed_telemetry_marks_nonzero_loss():
         mon._proc = FakeProc()
         mon.state = "ACTIVE"
         mon._reader_task = asyncio.create_task(mon._consume_stdout(mon._proc))
-        mon._stderr_task = asyncio.create_task(mon._consume_stderr(mon._proc))
+        mon._stderr_task = asyncio.create_task(mon._consume_stderr(mon._proc, 1))
         await asyncio.sleep(0.05)
         return await mon.stop()
 

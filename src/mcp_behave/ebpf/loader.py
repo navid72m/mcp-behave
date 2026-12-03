@@ -44,12 +44,12 @@ def is_ebpf_supported() -> tuple[bool, str]:
     if platform.system() != "Linux":
         return False, f"eBPF requires a Linux host (current system: {platform.system()})"
 
-    # Check kernel version >= 5.8 (for BPF_MAP_TYPE_RINGBUF)
+    # Check kernel version >= 5.11 (requires BPF_MAP_TYPE_RINGBUF >= 5.8 and bpf_get_current_task_btf >= 5.11)
     try:
         release = platform.release().split("-")[0]
         major, minor = [int(x) for x in release.split(".")[:2]]
-        if (major, minor) < (5, 8):
-            return False, f"eBPF ringbuffer requires Linux kernel >= 5.8 (found: {platform.release()})"
+        if (major, minor) < (5, 11):
+            return False, f"eBPF collector requires Linux kernel >= 5.11 (found: {platform.release()})"
     except Exception:
         pass
 
@@ -67,13 +67,20 @@ def is_ebpf_supported() -> tuple[bool, str]:
                         break
         except OSError:
             pass
-        # 2. Check if installed collector binary carries file capabilities (e.g. CAP_BPF+CAP_PERFMON)
+        # 2. Check if installed collector binary carries effective CAP_BPF+CAP_PERFMON or CAP_SYS_ADMIN file caps
         if not has_priv:
             col_bin, _ = find_ebpf_artifacts()
             if col_bin and hasattr(os, "getxattr"):
                 try:
-                    if os.getxattr(col_bin, "security.capability"):
-                        has_priv = True
+                    raw_cap = os.getxattr(col_bin, "security.capability")
+                    if len(raw_cap) >= 20:
+                        magic_etc, perm0, _inh0, perm1, _inh1 = struct.unpack_from("<IIIII", raw_cap, 0)
+                        ver = magic_etc & 0xFF000000
+                        eff = (magic_etc & 0x1) != 0
+                        permitted = perm0 | (perm1 << 32)
+                        if ver in (0x02000000, 0x03000000) and eff:
+                            if (permitted & (1 << 21)) or ((permitted & (1 << 39)) and (permitted & (1 << 38))):
+                                has_priv = True
                 except OSError:
                     pass
         if not has_priv:
@@ -323,8 +330,12 @@ class EbpfCollector:
 
         self._target_pid = target_pid
         t_spawn0 = time.monotonic_ns()
+        cmd = [collector_bin]
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            cmd.extend(["--bpf-obj", bpf_obj])
+        cmd.extend(["--pid", str(target_pid), "--out", self.raw_jsonl_path, "--generation-id", "1"])
         self._proc = subprocess.Popen(
-            [collector_bin, "--bpf-obj", bpf_obj, "--pid", str(target_pid), "--out", self.raw_jsonl_path],
+            cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -495,30 +506,60 @@ class EbpfCollector:
                 if line.startswith("{"):
                     try:
                         msg = json.loads(line)
-                        if msg.get("shutdown") is True:
+                    except json.JSONDecodeError:
+                        self.health["invalid_records"] += 1
+                        continue
+                    if isinstance(msg, dict) and msg.get("shutdown") is True:
+                        req_ints = (
+                            "events_received",
+                            "events_delivered",
+                            "ringbuf_drops",
+                            "map_insert_fails",
+                            "inflight_drops",
+                            "invalid_records",
+                            "write_errors",
+                        )
+                        if (
+                            msg.get("generation_id") == 1
+                            and msg.get("stats_ok") is True
+                            and msg.get("drain_ok") is True
+                            and all(isinstance(msg.get(k), int) and not isinstance(msg.get(k), bool) and msg.get(k) >= 0 for k in req_ints)
+                        ):
                             reconciled = True
-                            for k in ("events_received", "ringbuf_drops", "map_insert_fails", "inflight_drops", "invalid_records", "timings_us"):
+                            for k in (*req_ints, "timings_us"):
                                 if k in msg:
                                     self.health[k] = msg[k]
-                    except json.JSONDecodeError:
-                        pass
+                            self.health["stats_ok"] = True
+                            self.health["drain_ok"] = True
             self.health["shutdown_reconciled"] = reconciled
+            t_parse0 = time.monotonic_ns()
+            parsed = self._parse_raw_jsonl()
+            self.health["py_jsonl_decode_ms"] = round((time.monotonic_ns() - t_parse0) / 1e6, 3)
+            delivered_match = (
+                reconciled
+                and len(parsed) + self.health.get("invalid_records", 0) >= self.health.get("events_delivered", 0)
+                and self.health.get("events_received", 0) == self.health.get("events_delivered", 0) + self.health.get("write_errors", 0)
+            )
             drops = (
                 self.health.get("ringbuf_drops", 0)
                 + self.health.get("map_insert_fails", 0)
                 + self.health.get("inflight_drops", 0)
+                + self.health.get("invalid_records", 0)
+                + self.health.get("write_errors", 0)
             )
-            if not reconciled or self.health["collector_rc"] != 0:
+            self.health["known_min_loss"] = drops
+            self.health["total_loss_known"] = bool(reconciled and delivered_match and self.health["collector_rc"] == 0)
+            if not self.health["total_loss_known"]:
                 self.health["loss_status"] = "unknown"
             elif drops > 0:
                 self.health["loss_status"] = "known_nonzero"
             else:
                 self.health["loss_status"] = "known_zero"
             self._proc = None
-
-        t_parse0 = time.monotonic_ns()
-        parsed = self._parse_raw_jsonl()
-        self.health["py_jsonl_decode_ms"] = round((time.monotonic_ns() - t_parse0) / 1e6, 3)
+        else:
+            t_parse0 = time.monotonic_ns()
+            parsed = self._parse_raw_jsonl()
+            self.health["py_jsonl_decode_ms"] = round((time.monotonic_ns() - t_parse0) / 1e6, 3)
         with self._lock:
             self.events.extend(parsed)
             result = list(self.events)

@@ -1,27 +1,23 @@
-# Independent Review Handoff — Experimental eBPF Backend
+# Independent Review Handoff — Remediated Candidate (`dev/ebpf-experimental`)
 
 - **Development Branch:** `dev/ebpf-experimental`
-- **Starting Milestone 7 Baseline:** `dd99dc2f61687a16d62412896e70fe937f89d960` (tree `67cdae9ed6af77e1fb383cbc694060e8251e58f4`)
+- **Previous Rejected Candidate:** `9fd2eca1052b073b67c07e230b96d114c5d2ce89`
 - **Protected `main` Baseline:** `761289a3847fde9929049b3e6d556604eeaad151`
 
-## 1. Security-Sensitive Changes Since `dd99dc2`
+## 1. Security-Sensitive & Correctness Changes in Remediation
 
-- `src/mcp_behave/ebpf/collector.c`: `O_NOFOLLOW | O_CLOEXEC` + `fstat` + `S_IWGRP|S_IWOTH` + `st_uid == 0` (non-root/setuid) + `bpf_object__open_mem()` eliminating symlink/TOCTOU BPF object substitution; non-root `--pid` `/proc/<pid>` UID ownership check; `O_NOFOLLOW | O_CLOEXEC` `--out` open.
-- `src/mcp_behave/ebpf/wrap_monitor.py`: Require `self._target_identity is not None` before recovery reattach.
-- `src/mcp_behave/ebpf/loader.py`: `CapEff` + `security.capability` xattr recognition in `is_ebpf_supported()`.
-- `pyproject.toml`: Exclude `src/mcp_behave/ebpf/build/**` from wheel and sdist packages.
-- `docs/adr/ADR-F-privileged-launcher.md`: Updated privilege boundary, implemented controls, assumptions, and same-UID limitations.
-- `docs/experimental-ebpf.md`: User-facing experimental eBPF documentation and disclaimers.
-- `tests/test_ebpf_release_qual.py`: Regression tests for recovery identity guard, `CapEff` detection, symlink/world-writable `--bpf-obj` rejection, malformed NDJSON `loss_status`, and recovery-budget exhaustion.
+- [`src/mcp_behave/ebpf/collector.c`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/collector.c) & [`sha256_inline.h`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/sha256_inline.h) & [`Makefile`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/Makefile): Trusted-artifact boundary (`O_NOFOLLOW` dir walk, SHA-256 verification, `bpf_object__open_mem`, prog/map allowlist), non-root `--bpf-obj`/`--out` rejection, `close_inherited_fds()`, `clearenv()`, setuid rejection, checked `drop_privileges_post_attach()`, authoritative `init_pid_ns` vs `pidns_cfg` registration, and quiesce-before-drain/stats shutdown ordering.
+- [`src/mcp_behave/ebpf/bpf/mcp_behave.bpf.c`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/bpf/mcp_behave.bpf.c): Cleanup `target_ns_pids` on final thread exit.
+- [`src/mcp_behave/ebpf/wrap_monitor.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/wrap_monitor.py) & [`src/mcp_behave/probe.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/probe.py): Remove Python `barrier.py` fallback, hold `pidfd`, enforce `generation_id`/schema/count reconciliation, separate `known_min_loss` from `total_loss_known`, add `_lifecycle_lock`, and preserve `pending`/`failed`/`write_intent` without fabricating `monotonic_ts`.
+- [`src/mcp_behave/wrap.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/wrap.py): Wire `_on_ebpf_degraded` to `_trigger_fail_closed` under `--enforce --fail-mode fail-closed`; fix initial `os_tracing` `"backend": "ebpf"`.
+- [`src/mcp_behave/attribution.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/attribution.py): Keep `_unfinished_eviction_active` sticky across `on_protocol_resync`.
+- [`src/mcp_behave/ebpf/loader.py`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/ebpf/loader.py): Kernel floor `>= 5.11` and `vfs_cap_data` `security.capability` parsing.
+- [`src/mcp_behave/linux_tracer.c`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/src/mcp_behave/linux_tracer.c): Single `500 µs` budget per `emit()`, atomic `g_dropped_records`, spinlock-protected `init_sink()`, permanent-error accounting.
 
-## 2. Candidate Wheel Artifact
-
-- `mcp_behave-0.7.0-py3-none-any.whl`: `246,412` bytes, SHA-256 `37117fa697a818807cab9dfde0177435e987354699c14a1bc7bdf7fe5b45610f` (verified clean of `ebpf/build/` ELF/BPF artifacts).
-
-## 3. Reproduction Commands for Independent Reviewer
+## 2. Reproduction & External Gate Commands
 
 ```bash
-# 1. Build CO-RE eBPF artifacts on Linux (>=5.8, BTF, clang, gcc, libbpf-dev)
+# 1. Build CO-RE eBPF artifacts on Linux (>= 5.11, BTF, clang, gcc, libbpf-dev)
 make -C src/mcp_behave/ebpf clean all
 
 # 2. Run full regression suite
@@ -30,12 +26,11 @@ PYTHONPATH=src pytest -q
 # 3. Run 10-rep paired benchmark
 PYTHONPATH=src python3 benchmarks/bench_ebpf_m6.py
 
-# 4. Run 2-hour (7,200s) mixed-workload operational soak
+# 4. Run 2-hour (7,200s) mixed-workload operational soak (external gate)
 PYTHONPATH=src python3 benchmarks/soak_ebpf_m7_2h_mixed.py --duration 7200 --sample-interval 60
 ```
 
-## 4. Open Questions & Remaining Blockers for Reviewer / Owner
-
-1. **Native `x86_64` qualification:** Must be executed on a native `x86_64` Linux host before claiming `x86_64` support (currently `NOT TESTED`).
-2. **2-hour (`7,200s`) soak:** Must be executed standalone (only `1,800s` soak + `15s` mixed-harness smoke test completed in-session).
-3. **Distribution scope:** Confirm whether the first public experimental release should be documented as `aarch64`-qualified only, or held until `x86_64` + `7,200s` soak complete.
+## 3. External Gates Remaining
+1. **Native `x86_64` Linux validation** (`BLOCKED` / `NOT TESTED` on Apple Silicon).
+2. **Full 7,200-second (2-hour) mixed-workload soak** (`NOT TESTED` in-session due to 2-hour wall-clock limit).
+3. **Separate `v0.7.0` maintenance handoff:** See [`v070-maintenance-handoff.md`](file:///Users/seyednavidmirnourilangeroudi/mcp-behave/docs/research/ebpf/v070-maintenance-handoff.md).

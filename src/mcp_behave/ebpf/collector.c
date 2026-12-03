@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -25,18 +26,178 @@
 #include <time.h>
 #include <unistd.h>
 
-static void drop_privileges_post_attach(void) {
-    /* Prevent non-root ptrace / proc mem inspection */
-    (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-    /* Prevent privilege re-acquisition across any subsequent execve */
-    (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    /* Drop effective & permitted capabilities now that BPF fds are open and attached */
+#include "sha256_inline.h"
+
+#ifndef MCP_TRUSTED_BPF_OBJ_PATH
+#define MCP_TRUSTED_BPF_OBJ_PATH "/etc/mcp-behave/ebpf/mcp_behave.bpf.o"
+#endif
+
+#ifndef MCP_TRUSTED_BPF_SHA_PATH
+#define MCP_TRUSTED_BPF_SHA_PATH "/etc/mcp-behave/ebpf/mcp_behave.bpf.sha256"
+#endif
+
+static void close_inherited_fds(void) {
+    DIR *d = opendir("/proc/self/fd");
+    if (!d) {
+        for (int fd = 3; fd < 1024; fd++) close(fd);
+        return;
+    }
+    int dfd = dirfd(d);
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char *endp = NULL;
+        long fd = strtol(ent->d_name, &endp, 10);
+        if (endp != ent->d_name && *endp == '\0' && fd > 2 && fd != dfd && fd <= INT_MAX) {
+            close((int)fd);
+        }
+    }
+    closedir(d);
+}
+
+static int open_trusted_no_symlinks(const char *abs_path, bool require_root_owner) {
+    if (!abs_path || abs_path[0] != '/') {
+        errno = EINVAL;
+        return -1;
+    }
+    int dir_fd = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0) return -1;
+
+    char *copy = strdup(abs_path + 1);
+    if (!copy) {
+        close(dir_fd);
+        return -1;
+    }
+
+    char *p = copy;
+    while (p && *p) {
+        char *slash = strchr(p, '/');
+        if (slash) *slash = '\0';
+        if (*p == '\0' || strcmp(p, ".") == 0 || strcmp(p, "..") == 0) {
+            free(copy);
+            close(dir_fd);
+            errno = EINVAL;
+            return -1;
+        }
+        bool is_last = (slash == NULL || *(slash + 1) == '\0');
+        int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (is_last ? 0 : O_DIRECTORY);
+        int next_fd = openat(dir_fd, p, flags);
+        close(dir_fd);
+        if (next_fd < 0) {
+            free(copy);
+            return -1;
+        }
+        struct stat st;
+        if (fstat(next_fd, &st) != 0) {
+            close(next_fd);
+            free(copy);
+            return -1;
+        }
+        if (is_last ? !S_ISREG(st.st_mode) : !S_ISDIR(st.st_mode)) {
+            close(next_fd);
+            free(copy);
+            errno = EINVAL;
+            return -1;
+        }
+        if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0 || (require_root_owner && st.st_uid != 0)) {
+            close(next_fd);
+            free(copy);
+            errno = EACCES;
+            return -1;
+        }
+        dir_fd = next_fd;
+        if (!slash) break;
+        p = slash + 1;
+    }
+    free(copy);
+    return dir_fd;
+}
+
+static int validate_bpf_object_allowlist(struct bpf_object *obj) {
+    static const char *const allowed_progs[] = {
+        "handle_process_fork",
+        "handle_process_exit",
+        "handle_process_exec",
+        "handle_sys_enter_openat",
+        "handle_sys_exit_openat",
+        "handle_sys_enter_connect",
+        "handle_sys_exit_connect",
+    };
+    static const char *const allowed_maps[] = {
+        "target_pids",
+        "pidns_cfg",
+        "target_ns_pids",
+        "events",
+        "stats",
+        "openat_scratch",
+        "inflight_openat",
+        "connect_scratch",
+        "inflight_connect",
+    };
+
+    int prog_cnt = 0;
+    struct bpf_program *prog;
+    bpf_object__for_each_program(prog, obj) {
+        const char *name = bpf_program__name(prog);
+        bool ok = false;
+        for (size_t i = 0; i < sizeof(allowed_progs) / sizeof(allowed_progs[0]); i++) {
+            if (name && strcmp(name, allowed_progs[i]) == 0) {
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) {
+            fprintf(stderr, "ERROR: unexpected BPF program '%s'\n", name ? name : "(null)");
+            return -1;
+        }
+        prog_cnt++;
+    }
+    if (prog_cnt != (int)(sizeof(allowed_progs) / sizeof(allowed_progs[0]))) {
+        fprintf(stderr, "ERROR: unexpected BPF program count %d\n", prog_cnt);
+        return -1;
+    }
+
+    struct bpf_map *map;
+    bpf_object__for_each_map(map, obj) {
+        const char *name = bpf_map__name(map);
+        if (name && name[0] == '.') continue; /* internal libbpf .rodata/.bss */
+        bool ok = false;
+        for (size_t i = 0; i < sizeof(allowed_maps) / sizeof(allowed_maps[0]); i++) {
+            if (name && strcmp(name, allowed_maps[i]) == 0) {
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) {
+            fprintf(stderr, "ERROR: unexpected BPF map '%s'\n", name ? name : "(null)");
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int drop_privileges_post_attach(void) {
+    if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
+        return -1;
+    }
+    if (prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 0) {
+        return -1;
+    }
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        return -1;
+    }
+    if (prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1) {
+        return -1;
+    }
     struct __user_cap_header_struct hdr = {
         .version = _LINUX_CAPABILITY_VERSION_3,
         .pid = 0,
     };
     struct __user_cap_data_struct data[2] = {{0}};
-    (void)syscall(SYS_capset, &hdr, data);
+    if (syscall(SYS_capset, &hdr, data) != 0) {
+        return -1;
+    }
+    return 0;
 }
 
 static inline unsigned long long mono_ns(void) {
@@ -54,7 +215,10 @@ static volatile sig_atomic_t g_exiting = 0;
 static int g_sig_efd = -1;
 static FILE *g_out = NULL;
 static unsigned long long g_events_received = 0;
+static unsigned long long g_events_delivered = 0;
 static unsigned long long g_invalid_records = 0;
+static unsigned long long g_write_errors = 0;
+static unsigned long long g_generation_id = 1;
 
 static void handle_sig(int sig) {
     (void)sig;
@@ -144,19 +308,26 @@ static int handle_event(void *ctx, void *data, size_t data_sz) {
     write_json_escaped(out, ip_buf, sizeof(ip_buf));
     fprintf(out, ",\"return_code\":%d,\"attempt\":%u,\"truncated\":%u}\n",
             e->return_code, (unsigned int)e->attempt, (unsigned int)e->truncated);
+    if (ferror(out)) {
+        g_write_errors++;
+        clearerr(out);
+    } else {
+        g_events_delivered++;
+    }
     return 0;
 }
 
-static void read_percpu_stats(int stats_fd, unsigned long long out_stats[MCP_STAT_MAX]) {
+static int read_percpu_stats(int stats_fd, unsigned long long out_stats[MCP_STAT_MAX]) {
     memset(out_stats, 0, sizeof(unsigned long long) * MCP_STAT_MAX);
-    if (stats_fd < 0) return;
+    if (stats_fd < 0) return -1;
 
     int nr_cpus = libbpf_num_possible_cpus();
-    if (nr_cpus <= 0) return;
+    if (nr_cpus <= 0) return -1;
 
     unsigned long long *vals = calloc((size_t)nr_cpus, sizeof(unsigned long long));
-    if (!vals) return;
+    if (!vals) return -1;
 
+    int rc = 0;
     for (unsigned int key = 0; key < MCP_STAT_MAX; key++) {
         if (bpf_map_lookup_elem(stats_fd, &key, vals) == 0) {
             unsigned long long sum = 0;
@@ -164,16 +335,32 @@ static void read_percpu_stats(int stats_fd, unsigned long long out_stats[MCP_STA
                 sum += vals[c];
             }
             out_stats[key] = sum;
+        } else {
+            rc = -1;
+            break;
         }
     }
     free(vals);
+    return rc;
 }
 
 static void usage(const char *prog) {
-    fprintf(stderr, "Usage: %s --bpf-obj <path> --pid <tgid[,tgid...]> [--out <jsonl_path>]\n", prog);
+    fprintf(stderr, "Usage: %s --bpf-obj <path> --pid <tgid[,tgid...]> [--out <jsonl_path>] [--generation-id <id>]\n", prog);
 }
 
 int main(int argc, char **argv) {
+    close_inherited_fds();
+    clearenv();
+
+    uid_t caller_uid = getuid();
+    uid_t caller_euid = geteuid();
+    gid_t caller_gid = getgid();
+    gid_t caller_egid = getegid();
+    if (caller_euid != caller_uid || caller_egid != caller_gid) {
+        fprintf(stderr, "ERROR: setuid/setgid execution is not supported\n");
+        return 1;
+    }
+
     const char *bpf_obj_path = NULL;
     const char *out_path = NULL;
     unsigned int target_pids[MAX_INIT_PIDS];
@@ -202,40 +389,52 @@ int main(int argc, char **argv) {
             free(dup);
         } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
             out_path = argv[++i];
+        } else if (strcmp(argv[i], "--generation-id") == 0 && i + 1 < argc) {
+            errno = 0;
+            char *endp = NULL;
+            unsigned long long gid = strtoull(argv[++i], &endp, 10);
+            if (errno != 0 || endp == argv[i] || *endp != '\0' || gid == 0) {
+                fprintf(stderr, "Invalid --generation-id\n");
+                return 2;
+            }
+            g_generation_id = gid;
         } else {
             usage(argv[0]);
             return 2;
         }
     }
 
-    if (!bpf_obj_path || num_target_pids == 0) {
+    if (num_target_pids == 0) {
         usage(argv[0]);
         return 2;
     }
 
-    uid_t caller_uid = getuid();
-    uid_t caller_euid = geteuid();
-    int obj_fd = open(bpf_obj_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (obj_fd < 0) {
-        fprintf(stderr, "Invalid --bpf-obj (%s): %s\n", bpf_obj_path, strerror(errno));
+    if (caller_uid != 0) {
+        /* Unprivileged capability-bearing mode: never allow caller-chosen BPF object or file output */
+        if (bpf_obj_path && strcmp(bpf_obj_path, MCP_TRUSTED_BPF_OBJ_PATH) != 0) {
+            fprintf(stderr, "Unauthorized --bpf-obj override in privileged mode\n");
+            return 2;
+        }
+        bpf_obj_path = MCP_TRUSTED_BPF_OBJ_PATH;
+        if (out_path && strcmp(out_path, "-") != 0) {
+            fprintf(stderr, "Unauthorized --out destination in privileged mode (stdout '-' only)\n");
+            return 2;
+        }
+    } else if (!bpf_obj_path) {
+        usage(argv[0]);
         return 2;
+    }
+
+    int obj_fd = open_trusted_no_symlinks(bpf_obj_path, true);
+    if (obj_fd < 0) {
+        fprintf(stderr, "Invalid or untrusted --bpf-obj (%s): %s\n", bpf_obj_path, strerror(errno));
+        return (errno == EACCES) ? 1 : 2;
     }
     struct stat obj_st;
     if (fstat(obj_fd, &obj_st) != 0 || !S_ISREG(obj_st.st_mode)) {
         fprintf(stderr, "Invalid --bpf-obj (not a regular file): %s\n", bpf_obj_path);
         close(obj_fd);
         return 2;
-    }
-    if ((obj_st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
-        fprintf(stderr, "Untrusted --bpf-obj (group/world writable): %s\n", bpf_obj_path);
-        close(obj_fd);
-        return 1;
-    }
-    /* When invoked by a non-root user or via setuid, require root-owned BPF object */
-    if ((caller_uid != 0 || caller_euid != caller_uid) && obj_st.st_uid != 0) {
-        fprintf(stderr, "Untrusted --bpf-obj (must be owned by uid 0): %s\n", bpf_obj_path);
-        close(obj_fd);
-        return 1;
     }
     if (obj_st.st_size <= 0 || obj_st.st_size > 16 * 1024 * 1024) {
         fprintf(stderr, "Invalid --bpf-obj size: %s\n", bpf_obj_path);
@@ -264,6 +463,42 @@ int main(int argc, char **argv) {
     close(obj_fd);
     if (off != obj_size) {
         fprintf(stderr, "Short read on --bpf-obj: %s\n", bpf_obj_path);
+        free(obj_buf);
+        return 1;
+    }
+
+    char actual_sha[65];
+    mcp_sha256_hex((const uint8_t *)obj_buf, obj_size, actual_sha);
+    const char *expected_sha = NULL;
+    char sha_file_buf[65] = {0};
+    if (caller_uid != 0) {
+        int sfd = open_trusted_no_symlinks(MCP_TRUSTED_BPF_SHA_PATH, true);
+        if (sfd >= 0) {
+            ssize_t sn = read(sfd, sha_file_buf, 64);
+            close(sfd);
+            if (sn == 64) {
+                sha_file_buf[64] = '\0';
+                expected_sha = sha_file_buf;
+            }
+        }
+    }
+#ifdef MCP_TRUSTED_BPF_SHA256
+    if (!expected_sha) {
+        expected_sha = MCP_TRUSTED_BPF_SHA256;
+    }
+#endif
+    if (expected_sha) {
+        unsigned int diff = 0;
+        for (int i = 0; i < 64; i++) {
+            diff |= (unsigned int)((unsigned char)actual_sha[i] ^ (unsigned char)expected_sha[i]);
+        }
+        if (diff != 0) {
+            fprintf(stderr, "ERROR: BPF object SHA-256 integrity verification failed\n");
+            free(obj_buf);
+            return 1;
+        }
+    } else if (caller_uid != 0) {
+        fprintf(stderr, "ERROR: missing trusted BPF SHA-256 reference\n");
         free(obj_buf);
         return 1;
     }
@@ -315,7 +550,12 @@ int main(int argc, char **argv) {
     obj_buf = NULL;
     unsigned long long t_open1 = mono_ns();
     if (!obj) {
-        fprintf(stderr, "ERROR: bpf_object__open_file(%s) failed: %s\n", bpf_obj_path, strerror(errno));
+        fprintf(stderr, "ERROR: bpf_object__open_mem(%s) failed: %s\n", bpf_obj_path, strerror(errno));
+        if (g_out && g_out != stdout) fclose(g_out);
+        return 1;
+    }
+    if (validate_bpf_object_allowlist(obj) != 0) {
+        bpf_object__close(obj);
         if (g_out && g_out != stdout) fclose(g_out);
         return 1;
     }
@@ -359,37 +599,71 @@ int main(int argc, char **argv) {
         goto cleanup;
     }
 
-    /* Configure PID namespace awareness if /proc/<pid>/ns/pid is readable */
-    if (pidns_cfg_fd >= 0 && ns_pids_fd >= 0) {
+    /* Authoritative PID namespace registration:
+     * Verify all target PIDs share the collector's PID namespace (reject nested/foreign namespaces).
+     * Only seed target_pids directly when in init_pid_ns (inode 0xEFFFFFFC); in non-init PID
+     * namespaces, seed target_ns_pids + pidns_cfg so container-local PIDs never collide with host TGIDs. */
+    struct stat self_ns;
+    if (stat("/proc/self/ns/pid", &self_ns) != 0) {
+        err = -errno;
+        fprintf(stderr, "ERROR: failed to stat /proc/self/ns/pid: %s\n", strerror(-err));
+        goto cleanup;
+    }
+    for (int k = 0; k < num_target_pids; k++) {
         char ns_path[64];
-        snprintf(ns_path, sizeof(ns_path), "/proc/%u/ns/pid", target_pid);
-        struct stat st;
-        if (stat(ns_path, &st) == 0) {
-            struct {
-                unsigned long long dev;
-                unsigned long long ino;
-                unsigned char enabled;
-                unsigned char _pad[7];
-            } cfg = {
-                .dev = (unsigned long long)st.st_dev,
-                .ino = (unsigned long long)st.st_ino,
-                .enabled = 1,
-            };
-            unsigned int zero = 0;
-            bpf_map_update_elem(pidns_cfg_fd, &zero, &cfg, BPF_ANY);
-            unsigned char one_ns = 1;
-            for (int k = 0; k < num_target_pids; k++) {
-                bpf_map_update_elem(ns_pids_fd, &target_pids[k], &one_ns, BPF_ANY);
-            }
+        snprintf(ns_path, sizeof(ns_path), "/proc/%u/ns/pid", target_pids[k]);
+        struct stat tgt_ns;
+        if (stat(ns_path, &tgt_ns) != 0) {
+            err = -errno;
+            fprintf(stderr, "ERROR: failed to stat %s: %s\n", ns_path, strerror(-err));
+            goto cleanup;
+        }
+        if (tgt_ns.st_dev != self_ns.st_dev || tgt_ns.st_ino != self_ns.st_ino) {
+            fprintf(stderr, "ERROR: unsupported nested/foreign PID namespace for target_pid %u\n", target_pids[k]);
+            err = -EINVAL;
+            goto cleanup;
         }
     }
 
-    unsigned char one = 1;
-    for (int k = 0; k < num_target_pids; k++) {
-        if (bpf_map_update_elem(pids_fd, &target_pids[k], &one, BPF_ANY) != 0) {
-            err = -errno;
-            fprintf(stderr, "ERROR: failed to register target_pid %u: %s\n", target_pids[k], strerror(-err));
+    const unsigned long long PROC_PID_INIT_INO = 0xEFFFFFFCULL;
+    if ((unsigned long long)self_ns.st_ino == PROC_PID_INIT_INO) {
+        unsigned char one = 1;
+        for (int k = 0; k < num_target_pids; k++) {
+            if (bpf_map_update_elem(pids_fd, &target_pids[k], &one, BPF_ANY) != 0) {
+                err = -errno;
+                fprintf(stderr, "ERROR: failed to register target_pid %u: %s\n", target_pids[k], strerror(-err));
+                goto cleanup;
+            }
+        }
+    } else {
+        if (pidns_cfg_fd < 0 || ns_pids_fd < 0) {
+            fprintf(stderr, "ERROR: pidns maps unavailable in non-init PID namespace\n");
+            err = -ENOENT;
             goto cleanup;
+        }
+        struct {
+            unsigned long long dev;
+            unsigned long long ino;
+            unsigned char enabled;
+            unsigned char _pad[7];
+        } cfg = {
+            .dev = (unsigned long long)self_ns.st_dev,
+            .ino = (unsigned long long)self_ns.st_ino,
+            .enabled = 1,
+        };
+        unsigned int zero = 0;
+        if (bpf_map_update_elem(pidns_cfg_fd, &zero, &cfg, BPF_ANY) != 0) {
+            err = -errno;
+            fprintf(stderr, "ERROR: failed to configure pidns_cfg: %s\n", strerror(-err));
+            goto cleanup;
+        }
+        unsigned char one_ns = 1;
+        for (int k = 0; k < num_target_pids; k++) {
+            if (bpf_map_update_elem(ns_pids_fd, &target_pids[k], &one_ns, BPF_ANY) != 0) {
+                err = -errno;
+                fprintf(stderr, "ERROR: failed to register target_ns_pid %u: %s\n", target_pids[k], strerror(-err));
+                goto cleanup;
+            }
         }
     }
 
@@ -416,7 +690,15 @@ int main(int argc, char **argv) {
     epoll_ctl(epfd, EPOLL_CTL_ADD, g_sig_efd, &ev_sig);
 
     unsigned long long t_reg1 = mono_ns();
-    drop_privileges_post_attach();
+    if (drop_privileges_post_attach() != 0) {
+        fprintf(stderr, "ERROR: failed to drop privileges post-attach: %s\n", strerror(errno));
+        close(epfd);
+        close(g_sig_efd);
+        g_sig_efd = -1;
+        ring_buffer__free(rb);
+        err = -EPERM;
+        goto cleanup;
+    }
 
     /* Emit readiness only after load, attach, PID registration, ringbuf setup, and cap drop succeed */
     fprintf(stderr, "{\"ready\":true,\"pid\":%u,\"programs\":%d}\n", target_pid, link_cnt);
@@ -439,8 +721,14 @@ int main(int argc, char **argv) {
         }
         if (got_rb) {
             int n = ring_buffer__consume(rb);
+            if (n < 0) {
+                fprintf(stderr, "ERROR: ring_buffer__consume failed: %d\n", n);
+                break;
+            }
             if (n > 0) {
-                fflush(g_out ? g_out : stdout);
+                if (fflush(g_out ? g_out : stdout) != 0) {
+                    g_write_errors++;
+                }
             }
         }
     }
@@ -449,32 +737,45 @@ int main(int argc, char **argv) {
     close(g_sig_efd);
     g_sig_efd = -1;
 
-    /* Final drain on shutdown */
-    ring_buffer__consume(rb);
-    fflush(g_out ? g_out : stdout);
-    unsigned long long t_drain1 = mono_ns();
-
-    unsigned long long final_stats[MCP_STAT_MAX];
-    read_percpu_stats(stats_fd, final_stats);
-    unsigned long long t_stats1 = mono_ns();
-
-    ring_buffer__free(rb);
+    /* Quiesce tracepoint producers BEFORE final drain and stats reconciliation */
     for (int i = 0; i < link_cnt; i++) {
         bpf_link__destroy(links[i]);
     }
     link_cnt = 0;
+
+    /* Final drain on shutdown */
+    int drain_rc = ring_buffer__consume(rb);
+    bool drain_ok = (drain_rc >= 0);
+    if (fflush(g_out ? g_out : stdout) != 0) {
+        g_write_errors++;
+        drain_ok = false;
+    }
+    unsigned long long t_drain1 = mono_ns();
+
+    unsigned long long final_stats[MCP_STAT_MAX];
+    bool stats_ok = (read_percpu_stats(stats_fd, final_stats) == 0);
+    unsigned long long t_stats1 = mono_ns();
+
+    ring_buffer__free(rb);
     bpf_object__close(obj);
     obj = NULL;
     unsigned long long t_clean1 = mono_ns();
 
     fprintf(stderr,
-            "{\"shutdown\":true,\"events_received\":%llu,\"ringbuf_drops\":%llu,\"map_insert_fails\":%llu,\"inflight_drops\":%llu,\"invalid_records\":%llu,"
+            "{\"shutdown\":true,\"generation_id\":%llu,\"events_received\":%llu,\"events_delivered\":%llu,"
+            "\"ringbuf_drops\":%llu,\"map_insert_fails\":%llu,\"inflight_drops\":%llu,"
+            "\"invalid_records\":%llu,\"write_errors\":%llu,\"stats_ok\":%s,\"drain_ok\":%s,"
             "\"timings_us\":{\"open_us\":%llu,\"load_us\":%llu,\"attach_us\":%llu,\"reg_rb_us\":%llu,\"poll_us\":%llu,\"drain_us\":%llu,\"stats_us\":%llu,\"cleanup_us\":%llu}}\n",
+            g_generation_id,
             g_events_received,
+            g_events_delivered,
             final_stats[MCP_STAT_RINGBUF_DROPS],
             final_stats[MCP_STAT_MAP_INSERT_FAILS],
             final_stats[MCP_STAT_INFLIGHT_DROPS],
             g_invalid_records,
+            g_write_errors,
+            stats_ok ? "true" : "false",
+            drain_ok ? "true" : "false",
             (t_open1 - t_main0) / 1000ULL,
             (t_load1 - t_open1) / 1000ULL,
             (t_attach1 - t_load1) / 1000ULL,
