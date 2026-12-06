@@ -16,9 +16,19 @@ Open-source runtime security auditing and monitoring for MCP servers. Detect une
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/mcp-behave?period=total&units=ABBREVIATION&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/mcp-behave)
 [![npm downloads](https://img.shields.io/npm/dw/mcp-behave)](https://www.npmjs.com/package/mcp-behave)
 
+## What's new in v0.8.0
+
+**Experimental Linux eBPF runtime monitoring is now available.** Observe selected kernel-level file access, connection attempts and process lifecycle events without relying on libc interposition. This extends visibility to supported operations from statically linked and non-libc workloads, including Go and Rust MCP servers.
+
+- **Opt-in eBPF backend:** `wrap --tracer ebpf` for newly launched, trusted Linux servers and enrolled descendants.
+- **Native qualification:** a two-hour mixed workload on Linux x86_64 completed 570,956 successful RPCs with zero RPC errors and reconciled 2,242,790 telemetry records.
+- **Existing workflows preserved:** guided setup, auditing, live monitoring, behavioral baselines and the MCP security assistant continue to use the default tracing backend unless explicitly configured otherwise.
+
+[Explore eBPF monitoring](#experimental-linux-ebpf-monitoring) · [Release notes and changelog](CHANGELOG.md) · [Get v0.8.0 on PyPI](https://pypi.org/project/mcp-behave/0.8.0/)
+
 ## Get started in one command
 
-**New in v0.7.0: guided setup wizard.** No manual MCP configuration editing required for supported layouts.
+The guided setup wizard introduced in v0.7.0 eliminates manual MCP configuration editing for supported layouts.
 
 On macOS or Linux, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and a C compiler for native tracing (Xcode Command Line Tools on macOS or a Linux build toolchain).
 
@@ -68,7 +78,7 @@ The demo records a baseline, checks the unchanged server and detects a synthetic
 
 [Demo details](examples/demo/README.md) — both existing demos pin v0.6.0 for reproducibility.
 
-## Three ways to use it
+## Ways to use it
 
 | Command | Purpose |
 | --- | --- |
@@ -99,11 +109,63 @@ uvx mcp-behave@0.8.0 wrap --server my-server -- python -m your_mcp_server
 
 [Wrap + Serve walkthrough](examples/demo/WRAP_SERVE.md)
 
-### Experimental Linux eBPF monitoring
+## Experimental Linux eBPF monitoring
 
-Experimental Linux eBPF monitoring is available through `mcp-behave wrap --tracer ebpf -- <server-command>` with a protected administrator-prepared installation. It monitors selected file (`openat`), connection (`connect`), and process lifecycle (`fork`/`exec`/`exit`) activity of a newly started trusted MCP server and enrolled descendants. The default tracing selection remains the existing native interposition path (`--tracer auto`). Follow the [experimental eBPF guide](docs/experimental-ebpf.md) and [protected deployment guide](docs/research/ebpf/protected-deployment.md) for the approved collector, barrier, BPF object, account, namespace, and cleanup requirements.
+v0.8.0 introduces an optional kernel-level tracing backend alongside the existing native libc interposition backend. eBPF can observe supported operations even when a workload does not use libc wrappers.
 
-This backend is monitoring-only. Its supported envelope excludes `audit`, `--enforce`, arbitrary PID attachment, adversarial same-UID isolation, foreign PID/time/user namespaces, automatic collector recovery, and non-Linux operation. The 5.11 kernel version is a feature floor together with BTF, tracefs, and the required attachment points; the native two-hour endurance observation (`570,956` RPCs, `0` errors, `1,100,867` native events, `known_zero` measured native pipeline loss) applies to the tested Linux `x86_64` Ubuntu 24.04 (`6.8.0-151-generic`) protected deployment. Standard packages install without eBPF dependencies or prebuilt collector artifacts.
+### Choose your tracing backend
+
+| Capability | Default native interposition (`--tracer auto`) | Experimental eBPF (`--tracer ebpf`) |
+| --- | --- | --- |
+| Platform | macOS and Linux | Linux only |
+| Observation mechanism | libc interposition | Selected kernel tracepoints |
+| Static or non-libc binaries | Limited visibility | Selected supported kernel operations |
+| Live MCP monitoring (`wrap`) | Supported | Supported in the experimental deployment envelope |
+| `audit` and lockfile enforcement | Supported within documented limits | Unsupported; fails closed |
+| Installation | Standard native tracing setup | Administrator-prepared protected collector, barrier and BPF object |
+
+### Enable eBPF
+
+After completing the [protected deployment procedure](docs/research/ebpf/protected-deployment.md), run the proxy and MCP server as an unprivileged user inside the prepared session environment:
+
+```bash
+uvx mcp-behave@0.8.0 wrap --tracer ebpf --server my-server -- python -m your_mcp_server
+```
+
+The standard package does not install prebuilt eBPF collector artifacts or automatically grant privileges. The protected deployment requires verified native artifacts, a private tracefs metadata view and temporary collector-only capabilities. Do not run the proxy or MCP server as root to enable tracing.
+
+To use the default backend instead:
+
+```bash
+uvx mcp-behave@0.8.0 wrap --tracer auto --server my-server -- python -m your_mcp_server
+```
+
+### Native qualification results
+
+The following results describe a single protected Linux x86_64 qualification run (Ubuntu 24.04, kernel 6.8.0-151-generic), not a universal performance or security guarantee.
+
+| Measurement | Observed result |
+| --- | ---: |
+| Workload duration | 7,200.024 seconds (2 hours) |
+| Successful RPC calls | 570,956 |
+| RPC errors | 0 |
+| Sustained RPC throughput | ~79.3 calls/s |
+| Native eBPF events | 1,100,867 |
+| Reconciled telemetry records | 2,242,790 |
+| Measured native pipeline loss | `known_zero` |
+| Native regression tests | 802 passed, 15 expected skips |
+
+The evidence was reconciled across SQLite and 29 archived JSONL segments. One bounded live-polling recovery occurred; no native collector recovery was attempted. The qualified runtime and native sources carry forward into v0.8.0. The protected native x86_64 **packaged-wheel smoke remains deferred under an explicitly accepted owner exception**; packaged activation in that specific environment is not yet verified.
+
+### Support boundaries
+
+- Linux x86_64: experimentally qualified in the specific protected environment above. Linux aarch64: development, build and regression validated, without equivalent two-hour native endurance.
+- Kernel 5.11 is a feature floor, not a compatibility guarantee; BTF, tracefs and the required attachment points are also required.
+- Observes selected `openat`, `connect`, `fork`, `exec` and `exit` events; not every syscall or network operation.
+- Monitoring only: no eBPF audit, enforcement, arbitrary PID attachment, foreign PID/time/user namespaces, adversarial same-UID isolation or automatic collector recovery.
+- Zero reported loss does not establish complete syscall coverage or prove that a server is safe.
+
+[Experimental eBPF guide](docs/experimental-ebpf.md) · [Protected deployment guide](docs/research/ebpf/protected-deployment.md)
 
 ## How it works
 
@@ -133,7 +195,9 @@ Telemetry is retained locally under `~/.local/state/mcp-behave/` (or `$XDG_STATE
 
 [Architecture](ARCHITECTURE.md) · [Detection matrix](docs/detection_matrix.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Technical whitepaper](docs/mcp_behave_technical_whitepaper.pdf)
 
-Also available via [PyPI](https://pypi.org/project/mcp-behave/) and the [npm launcher](https://www.npmjs.com/package/mcp-behave). The npm launcher delegates to Python and does not guarantee a matching Python package version; use pinned uvx or pip for reproducibility.
+Also available via [PyPI](https://pypi.org/project/mcp-behave/) and the [npm launcher](https://www.npmjs.com/package/mcp-behave).
+
+**v0.8.0 installation note:** the npm launcher delegates to Python without pinning the Python package version, so an older cached or installed Python version may run even when npm v0.8.0 is requested. Until version-pinned launcher delegation is released, use `uvx mcp-behave@0.8.0` or `pip install mcp-behave==0.8.0` in an isolated Python environment. Verify with `uvx mcp-behave@0.8.0 --version`.
 
 ## Feedback & contributions
 
