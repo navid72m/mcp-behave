@@ -1,0 +1,333 @@
+{
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64"
+  },
+  "summary": {
+    "variant": "C",
+    "reps": 10,
+    "none_probe_median_ms": 18.642,
+    "ebpf_probe_median_ms": 57.79,
+    "analyze_median_ms": 1.493,
+    "report_median_ms": 1.915,
+    "waterfall_medians_ms": {
+      "barrier_spawn_to_pid_ms": 0.442,
+      "collector_start_ms": 12.946,
+      "c_open_ms": 0.112,
+      "c_load_ms": 11.838,
+      "c_attach_ms": 0.519,
+      "c_reg_rb_ms": 0.073,
+      "mcp_exercise_ms": 14.237,
+      "collector_stop_and_decode_ms": 25.078,
+      "py_collector_stop_ms": 24.635,
+      "c_drain_ms": 0.003,
+      "c_stats_ms": 0.023,
+      "c_cleanup_ms": 21.695,
+      "py_jsonl_decode_ms": 0.372,
+      "trace_log_write_ms": 0.036
+    }
+  },
+  "records": [
+    {
+      "rep": 1,
+      "none_probe_ms": 16.856,
+      "ebpf_probe_ms": 56.256,
+      "analyze_ms": 1.497,
+      "report_ms": 7.304,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.415,
+        "collector_start_ms": 11.868,
+        "mcp_exercise_ms": 13.182,
+        "collector_stop_and_decode_ms": 25.589,
+        "trace_log_write_ms": 0.03
+      },
+      "py_collector_start_ms": 11.787,
+      "py_collector_stop_ms": 25.179,
+      "py_jsonl_decode_ms": 0.354,
+      "c_timings_us": {
+        "open_us": 84,
+        "load_us": 10945,
+        "attach_us": 362,
+        "reg_rb_us": 39,
+        "poll_us": 15690,
+        "drain_us": 7,
+        "stats_us": 17,
+        "cleanup_us": 22227
+      },
+      "findings_count": 3
+    },
+    {
+      "rep": 2,
+      "none_probe_ms": 16.028,
+      "ebpf_probe_ms": 56.133,
+      "analyze_ms": 1.411,
+      "report_ms": 1.829,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.379,
+        "collector_start_ms": 12.88,
+        "mcp_exercise_ms": 14.527,
+        "collector_stop_and_decode_ms": 23.417,
+        "trace_log_write_ms": 0.035
+      },
+      "py_collector_start_ms": 12.814,
+      "py_collector_stop_ms": 22.98,
+      "py_jsonl_decode_ms": 0.363,
+      "c_timings_us": {
+        "open_us": 111,
+        "load_us": 11639,
+        "attach_us": 548,
+        "reg_rb_us": 55,
+        "poll_us": 17396,
+        "drain_us": 4,
+        "stats_us": 27,
+        "cleanup_us": 19958
+      },
+      "findings_count": 3
+    },
+    {
+      "rep": 3,
+      "none_probe_ms": 18.896,
+      "ebpf_probe_ms": 55.346,
+      "analyze_ms": 1.405,
+      "report_ms": 1.807,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.414,
+        "collector_start_ms": 12.291,
+        "mcp_exercise_ms": 13.029,
+        "collector_stop_and_decode_ms": 25.709,
+        "trace_log_write_ms": 0.03
+      },
+      "py_collector_start_ms": 12.22,
+      "py_collector_stop_ms": 25.305,
+      "py_jsonl_decode_ms": 0.353,
+      "c_timings_us": {
+        "open_us": 121,
+        "load_us": 11119,
+        "attach_us": 533,
+        "reg_rb_us": 99,
+        "poll_us": 15499,
+        "drain_us": 3,
+        "stats_us": 16,
+        "cleanup_us": 22403
+      },
+      "findings_count": 3
+    },
+    {
+      "rep": 4,
+      "none_probe_ms": 19.716,
+      "ebpf_probe_ms": 56.103,
+      "analyze_ms": 1.457,
+      "report_ms": 2.354,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.363,
+        "collector_start_ms": 12.702,
+        "mcp_exercise_ms": 13.209,
+        "collector_stop_and_decode_ms": 25.392,
+        "trace_log_write_ms": 0.034
+      },
+      "py_collector_start_ms": 12.258,
+      "py_collector_stop_ms": 24.96,
+      "py_jsonl_decode_ms": 0.369,
+      "c_timings_us": {
+        "open_us": 84,
+        "load_us": 11045,
+        "attach_us": 361,
+        "reg_rb_us": 445,
+        "poll_us": 16149,
+        "drain_us": 3,
+        "stats_us": 20,
+        "cleanup_us": 21972
+      },
+      "findings_count": 3
+    },
+    {
+      "rep": 5,
+      "none_probe_ms": 20.186,
+      "ebpf_probe_ms": 59.518,
+      "analyze_ms": 1.611,
+      "report_ms": 2.366,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.462,
+        "collector_start_ms": 14.293,
+        "mcp_exercise_ms": 15.004,
+        "collector_stop_and_decode_ms": 24.739,
+        "trace_log_write_ms": 0.063
+      },
+      "py_collector_start_ms": 14.216,
+      "py_collector_stop_ms": 24.038,
+      "py_jsonl_decode_ms": 0.608,
+      "c_timings_us": {
+        "open_us": 104,
+        "load_us": 13131,
+        "attach_us": 500,
+        "reg_rb_us": 76,
+        "poll_us": 17940,
+        "drain_us": 3,
+        "stats_us": 26,
+        "cleanup_us": 21164
+      },
+      "findings_count": 3
+    },
+    {
+      "rep": 6,
+      "none_probe_ms": 22.299,
+      "ebpf_probe_ms": 59.323,
+      "analyze_ms": 1.521,
+      "report_ms": 1.949,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.508,
+        "collector_start_ms": 13.623,
+        "mcp_exercise_ms": 15.121,
+        "collector_stop_and_decode_ms": 25.672,
+        "trace_log_write_ms": 0.037
+      },
+      "py_collector_start_ms": 13.521,
+      "py_collector_stop_ms": 25.2,
+      "py_jsonl_decode_ms": 0.393,
+      "c_timings_us": {
+        "open_us": 128,
+        "load_us": 12407,
+        "attach_us": 505,
+        "reg_rb_us": 71,
+        "poll_us": 18054,
+        "drain_us": 2,
+        "stats_us": 24,
+        "cleanup_us": 22250
+      },
+      "findings_count": 3
+    },
+    {
+      "rep": 7,
+      "none_probe_ms": 18.389,
+      "ebpf_probe_ms": 67.352,
+      "analyze_ms": 1.489,
+      "report_ms": 1.807,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.502,
+        "collector_start_ms": 16.126,
+        "mcp_exercise_ms": 16.567,
+        "collector_stop_and_decode_ms": 24.763,
+        "trace_log_write_ms": 0.035
+      },
+      "py_collector_start_ms": 16.008,
+      "py_collector_stop_ms": 24.31,
+      "py_jsonl_decode_ms": 0.372,
+      "c_timings_us": {
+        "open_us": 217,
+        "load_us": 13357,
+        "attach_us": 1632,
+        "reg_rb_us": 243,
+        "poll_us": 20899,
+        "drain_us": 3,
+        "stats_us": 28,
+        "cleanup_us": 21417
+      },
+      "findings_count": 3
+    },
+    {
+      "rep": 8,
+      "none_probe_ms": 16.643,
+      "ebpf_probe_ms": 55.721,
+      "analyze_ms": 1.627,
+      "report_ms": 2.531,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.746,
+        "collector_start_ms": 12.467,
+        "mcp_exercise_ms": 13.947,
+        "collector_stop_and_decode_ms": 23.2,
+        "trace_log_write_ms": 0.047
+      },
+      "py_collector_start_ms": 12.321,
+      "py_collector_stop_ms": 22.562,
+      "py_jsonl_decode_ms": 0.538,
+      "c_timings_us": {
+        "open_us": 122,
+        "load_us": 11048,
+        "attach_us": 550,
+        "reg_rb_us": 50,
+        "poll_us": 16672,
+        "drain_us": 3,
+        "stats_us": 19,
+        "cleanup_us": 20999
+      },
+      "findings_count": 3
+    },
+    {
+      "rep": 9,
+      "none_probe_ms": 32.012,
+      "ebpf_probe_ms": 80.516,
+      "analyze_ms": 1.56,
+      "report_ms": 1.881,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.571,
+        "collector_start_ms": 34.05,
+        "mcp_exercise_ms": 17.118,
+        "collector_stop_and_decode_ms": 23.283,
+        "trace_log_write_ms": 0.069
+      },
+      "py_collector_start_ms": 33.974,
+      "py_collector_stop_ms": 22.821,
+      "py_jsonl_decode_ms": 0.373,
+      "c_timings_us": {
+        "open_us": 113,
+        "load_us": 32543,
+        "attach_us": 755,
+        "reg_rb_us": 89,
+        "poll_us": 20782,
+        "drain_us": 4,
+        "stats_us": 25,
+        "cleanup_us": 19886
+      },
+      "findings_count": 3
+    },
+    {
+      "rep": 10,
+      "none_probe_ms": 16.001,
+      "ebpf_probe_ms": 61.344,
+      "analyze_ms": 1.446,
+      "report_ms": 1.793,
+      "events_received": 89,
+      "loss_status": "known_zero",
+      "probe_timings_ms": {
+        "barrier_spawn_to_pid_ms": 0.422,
+        "collector_start_ms": 13.012,
+        "mcp_exercise_ms": 13.161,
+        "collector_stop_and_decode_ms": 30.012,
+        "trace_log_write_ms": 0.039
+      },
+      "py_collector_start_ms": 12.94,
+      "py_collector_stop_ms": 29.542,
+      "py_jsonl_decode_ms": 0.372,
+      "c_timings_us": {
+        "open_us": 97,
+        "load_us": 12038,
+        "attach_us": 374,
+        "reg_rb_us": 57,
+        "poll_us": 15762,
+        "drain_us": 3,
+        "stats_us": 22,
+        "cleanup_us": 26650
+      },
+      "findings_count": 3
+    }
+  ]
+}

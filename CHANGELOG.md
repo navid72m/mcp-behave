@@ -2,6 +2,15 @@
 
 All notable changes to `mcp-behave` are documented in this file.
 
+## [0.8.0] - Unreleased
+
+### Experimental Linux eBPF Backend
+
+- Added an opt-in, experimental Linux eBPF observation backend for `mcp-behave wrap --tracer ebpf`. A protected collector observes selected `openat`, `connect`, and process lifecycle events; the startup barrier enrolls the trusted workload before release. `audit --tracer ebpf` and `wrap --enforce --tracer ebpf` remain unsupported and fail closed (use `--tracer auto` for enforcement and default tracing).
+- Native `x86_64` Ubuntu 24.04 qualification on kernel `6.8.0-151-generic` with libbpf `1.3.0` used a private, read-only tracefs metadata view and an unprivileged proxy, barrier, and workload (`uid=1000`). The `7,200.024`-second mixed workload completed `570,956` successful tool calls (`~79.3 calls/s`) with `0` RPC errors, reconciling `1,100,867` native behavioral events and `2,242,790` records across SQLite and `29` archived JSONL segments, with `known_zero` measured pipeline loss, `0` collector recovery attempts, `1` bounded live-polling recovery within the `2 s` qualification limit, and verified post-run capability/namespace cleanup.
+- Regression qualification recorded `802` passes and `15` expected skips (`817` total); `8` protected invariant tests and a separate live membership retirement check passed. These results describe the exercised workload and administrator-prepared environment and do not guarantee universal zero loss or arbitrary kernel compatibility.
+- Documented `session_end.telemetry_complete` as a legacy placeholder emitted as `false` before final storage drain (qualification confirms completion via `storage-completion.json` and `reconciled_collector_closure`).
+
 ## [0.6.0] - Unreleased
 
 ### MCP Security Assistant

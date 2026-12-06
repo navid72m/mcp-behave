@@ -1,0 +1,79 @@
+{
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64"
+  },
+  "summary": {
+    "raw": {
+      "samples_per_bucket": 600,
+      "ttfr_median_ms": 9.67,
+      "shutdown_median_ms": 2.05,
+      "seq_p50_ms": 0.015,
+      "seq_p95_ms": 0.031,
+      "seq_p99_ms": 0.04,
+      "seq_rps_median": 64209.3,
+      "conc_p50_ms": 0.112,
+      "conc_p95_ms": 0.222,
+      "conc_p99_ms": 0.265,
+      "conc_rps_median": 99662.9,
+      "io_p50_ms": 0.048,
+      "io_p95_ms": 0.065,
+      "proxy_rss_kib_median": 10728,
+      "storage_bytes_median": 0
+    },
+    "wrap_none": {
+      "samples_per_bucket": 600,
+      "ttfr_median_ms": 232.34,
+      "shutdown_median_ms": 59.62,
+      "seq_p50_ms": 0.128,
+      "seq_p95_ms": 0.301,
+      "seq_p99_ms": 1.438,
+      "seq_rps_median": 5545.6,
+      "conc_p50_ms": 1.051,
+      "conc_p95_ms": 2.895,
+      "conc_p99_ms": 4.734,
+      "conc_rps_median": 13193.3,
+      "io_p50_ms": 0.196,
+      "io_p95_ms": 0.98,
+      "proxy_rss_kib_median": 63420,
+      "storage_bytes_median": 1138523
+    },
+    "wrap_preload": {
+      "samples_per_bucket": 600,
+      "ttfr_median_ms": 328.27,
+      "shutdown_median_ms": 61.29,
+      "seq_p50_ms": 0.228,
+      "seq_p95_ms": 0.354,
+      "seq_p99_ms": 1.777,
+      "seq_rps_median": 3702.6,
+      "conc_p50_ms": 3.402,
+      "conc_p95_ms": 5.214,
+      "conc_p99_ms": 6.046,
+      "conc_rps_median": 4509.2,
+      "io_p50_ms": 0.415,
+      "io_p95_ms": 1.742,
+      "proxy_rss_kib_median": 63432,
+      "storage_bytes_median": 1621923,
+      "seq_p95_overhead_vs_wrap_none_pct": 17.61
+    },
+    "wrap_ebpf": {
+      "samples_per_bucket": 600,
+      "ttfr_median_ms": 272.19,
+      "shutdown_median_ms": 97.28,
+      "seq_p50_ms": 0.146,
+      "seq_p95_ms": 0.273,
+      "seq_p99_ms": 1.652,
+      "seq_rps_median": 5434.2,
+      "conc_p50_ms": 0.885,
+      "conc_p95_ms": 1.716,
+      "conc_p99_ms": 2.045,
+      "conc_rps_median": 17621.8,
+      "io_p50_ms": 0.363,
+      "io_p95_ms": 1.591,
+      "proxy_rss_kib_median": 56176,
+      "storage_bytes_median": 1651844,
+      "seq_p95_overhead_vs_wrap_none_pct": -9.3
+    }
+  }
+}

@@ -1,0 +1,171 @@
+{
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64"
+  },
+  "realistic_durations": [
+    {
+      "workload": "20ms",
+      "reps": 5,
+      "ebpf_median_events": 67,
+      "ebpf_total_drops": 0,
+      "none_median_ms": 12.83,
+      "none_delta_ms": 0.0,
+      "none_overhead_pct": 0.0,
+      "preload_median_ms": 21.87,
+      "preload_delta_ms": 9.03,
+      "preload_overhead_pct": 70.41,
+      "strace_median_ms": 20.68,
+      "strace_delta_ms": 7.85,
+      "strace_overhead_pct": 61.15,
+      "ebpf_median_ms": 56.32,
+      "ebpf_delta_ms": 43.48,
+      "ebpf_overhead_pct": 338.91
+    },
+    {
+      "workload": "100ms",
+      "reps": 5,
+      "ebpf_median_events": 67,
+      "ebpf_total_drops": 0,
+      "none_median_ms": 109.52,
+      "none_delta_ms": 0.0,
+      "none_overhead_pct": 0.0,
+      "preload_median_ms": 115.03,
+      "preload_delta_ms": 5.51,
+      "preload_overhead_pct": 5.03,
+      "strace_median_ms": 118.6,
+      "strace_delta_ms": 9.09,
+      "strace_overhead_pct": 8.3,
+      "ebpf_median_ms": 152.37,
+      "ebpf_delta_ms": 42.85,
+      "ebpf_overhead_pct": 39.13
+    },
+    {
+      "workload": "500ms",
+      "reps": 3,
+      "ebpf_median_events": 67,
+      "ebpf_total_drops": 0,
+      "none_median_ms": 528.93,
+      "none_delta_ms": 0.0,
+      "none_overhead_pct": 0.0,
+      "preload_median_ms": 524.9,
+      "preload_delta_ms": -4.03,
+      "preload_overhead_pct": -0.76,
+      "strace_median_ms": 533.39,
+      "strace_delta_ms": 4.46,
+      "strace_overhead_pct": 0.84,
+      "ebpf_median_ms": 579.2,
+      "ebpf_delta_ms": 50.27,
+      "ebpf_overhead_pct": 9.5
+    },
+    {
+      "workload": "1s",
+      "reps": 3,
+      "ebpf_median_events": 67,
+      "ebpf_total_drops": 0,
+      "none_median_ms": 1014.94,
+      "none_delta_ms": 0.0,
+      "none_overhead_pct": 0.0,
+      "preload_median_ms": 1027.16,
+      "preload_delta_ms": 12.22,
+      "preload_overhead_pct": 1.2,
+      "strace_median_ms": 1021.88,
+      "strace_delta_ms": 6.94,
+      "strace_overhead_pct": 0.68,
+      "ebpf_median_ms": 1063.62,
+      "ebpf_delta_ms": 48.68,
+      "ebpf_overhead_pct": 4.8
+    },
+    {
+      "workload": "5s",
+      "reps": 2,
+      "ebpf_median_events": 67.0,
+      "ebpf_total_drops": 0,
+      "none_median_ms": 5055.32,
+      "none_delta_ms": 0.0,
+      "none_overhead_pct": 0.0,
+      "preload_median_ms": 5040.07,
+      "preload_delta_ms": -15.26,
+      "preload_overhead_pct": -0.3,
+      "strace_median_ms": 5064.04,
+      "strace_delta_ms": 8.72,
+      "strace_overhead_pct": 0.17,
+      "ebpf_median_ms": 5094.92,
+      "ebpf_delta_ms": 39.59,
+      "ebpf_overhead_pct": 0.78
+    }
+  ],
+  "persistent_collector": {
+    "idle_window_s": 1.505,
+    "idle_collector_cpu_pct_of_one_core": 0.0,
+    "collector_rss_kib": 3448,
+    "events_received": 2001,
+    "ringbuf_drops": 0
+  },
+  "smooth_rate_check": [
+    {
+      "rate": 25000,
+      "rep": 1,
+      "achieved_ops_s": 25000.0,
+      "events_received": 75004,
+      "ringbuf_drops": 0
+    },
+    {
+      "rate": 25000,
+      "rep": 2,
+      "achieved_ops_s": 25000.0,
+      "events_received": 75004,
+      "ringbuf_drops": 0
+    },
+    {
+      "rate": 25000,
+      "rep": 3,
+      "achieved_ops_s": 25000.0,
+      "events_received": 75004,
+      "ringbuf_drops": 0
+    },
+    {
+      "rate": 50000,
+      "rep": 1,
+      "achieved_ops_s": 50000.0,
+      "events_received": 150004,
+      "ringbuf_drops": 0
+    },
+    {
+      "rate": 50000,
+      "rep": 2,
+      "achieved_ops_s": 49999.9,
+      "events_received": 150004,
+      "ringbuf_drops": 0
+    },
+    {
+      "rate": 50000,
+      "rep": 3,
+      "achieved_ops_s": 50000.0,
+      "events_received": 150004,
+      "ringbuf_drops": 0
+    },
+    {
+      "rate": 100000,
+      "rep": 1,
+      "achieved_ops_s": 100000.0,
+      "events_received": 300004,
+      "ringbuf_drops": 0
+    },
+    {
+      "rate": 100000,
+      "rep": 2,
+      "achieved_ops_s": 100000.0,
+      "events_received": 300004,
+      "ringbuf_drops": 0
+    },
+    {
+      "rate": 100000,
+      "rep": 3,
+      "achieved_ops_s": 99999.9,
+      "events_received": 300004,
+      "ringbuf_drops": 0
+    }
+  ]
+}

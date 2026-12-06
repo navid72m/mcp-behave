@@ -1,0 +1,187 @@
+{
+  "qualification_passed": true,
+  "failure_stage": null,
+  "failure_reasons": [],
+  "provenance": {
+    "git_commit": "unknown",
+    "git_tree": "unknown",
+    "git_branch": "unknown",
+    "git_dirty": null,
+    "source_hashes": {
+      "benchmarks/soak_ebpf_m7_2h_mixed.py": "243b44948c79e2c3739a291000120e2b87f58ba48cb78197eef9f195268b54b6",
+      "src/mcp_behave/wrap.py": "730f65fc2109b97ce1b1ee22d36725eaddaba479a6765cd495ec532e8293b66c",
+      "src/mcp_behave/ebpf/wrap_monitor.py": "99648293de921fbe45dcd7d6735fb93669ed374bcbab6a8b04c228117b1bfb09",
+      "src/mcp_behave/ebpf/loader.py": "3a9c7950f37cd5bf884a2d00e3916208b9242cabd91f4dd54f61dee31a5105d0",
+      "src/mcp_behave/ebpf/collector.c": "9fae5b5f505dd50308e7e0fd5f52c7af8495974eb8dd476fdb816fd5df445035",
+      "src/mcp_behave/ebpf/bpf/mcp_behave.bpf.c": "689458a951ddff3de1377c9a9bf29683720649c98187679437e0ccc864934361"
+    },
+    "native_artifacts": {
+      "collector": {
+        "path": "/usr/local/libexec/mcp-behave/mcp-behave-ebpf-collector",
+        "sha256": "3810e8a9a196bb8d9cf91ca5110096fb31715fde88ee6e8f9ebda3c37be00678"
+      },
+      "bpf_obj": {
+        "path": "/etc/mcp-behave/ebpf/mcp_behave.bpf.o",
+        "sha256": "b118d392a19d418316861f2f063e648a74a4cdcbca94c1e920daea9179c73868"
+      },
+      "barrier": {
+        "path": "/workspace/src/mcp_behave/ebpf/build/mcp-behave-ebpf-barrier",
+        "sha256": "ac7fe33803630bb2b5d5b84e6b4300c779824bf83aca794b658fb4e5dce89894"
+      }
+    },
+    "dependencies": {
+      "python_version": "3.12.3",
+      "python_executable": "/opt/venv/bin/python",
+      "packages": {
+        "mcp-behave": null,
+        "pytest": "9.2.0",
+        "anyio": "4.16.0"
+      }
+    },
+    "environment": {
+      "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+      "system": "Linux",
+      "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+      "arch": "aarch64",
+      "hostname": "0e0a82ab86bf",
+      "uid": 0,
+      "euid": 0,
+      "ebpf_supported": true,
+      "ebpf_support_reason": "Linux eBPF CO-RE supported"
+    }
+  },
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "system": "Linux",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64",
+    "hostname": "0e0a82ab86bf",
+    "uid": 0,
+    "euid": 0,
+    "ebpf_supported": true,
+    "ebpf_support_reason": "Linux eBPF CO-RE supported"
+  },
+  "requested_duration_s": 15.0,
+  "duration_s": 15.0,
+  "actual_elapsed_s": 15.109,
+  "ok_calls": 1876,
+  "err_calls": 0,
+  "total_events": 7459,
+  "os_tracing_final": {
+    "record_type": "reconciled_collector_closure",
+    "backend": "ebpf",
+    "session_id": "a9c5fb94f29641e3a1527f332fb2ec1c",
+    "generation_id": 1,
+    "state": "STOPPED",
+    "historical_coverage_degraded": false,
+    "recovered_scope_uncertain": false,
+    "observation_gaps": [],
+    "verdict": "known_zero",
+    "loss_status": "known_zero",
+    "known_min_loss": 0,
+    "total_loss_known": true,
+    "shutdown_reconciled": true,
+    "stdout_eof": true,
+    "stderr_eof": true,
+    "stats_ok": true,
+    "drain_ok": true,
+    "collector_rc": 0,
+    "recovery_attempts": 0,
+    "events_received": 3696,
+    "events_delivered": 3696,
+    "py_events_accepted": 3696,
+    "py_json_parse_errors": 0,
+    "py_unknown_records": 0,
+    "transport_gap_events": 0,
+    "ringbuf_drops": 0,
+    "map_insert_fails": 0,
+    "inflight_drops": 0,
+    "invalid_records": 0,
+    "write_errors": 0,
+    "status": "active"
+  },
+  "session_end": {
+    "exit_code": 0,
+    "sig": null,
+    "os_tracing_final": "active",
+    "dropped_records": 0,
+    "telemetry_complete": false
+  },
+  "diagnostics": {
+    "proxy_returncode": 0,
+    "stderr_lines_total": 0,
+    "stderr_bytes_total": 0,
+    "stderr_truncated": false,
+    "stderr_tail": [],
+    "malformed_stdout_count": 0,
+    "malformed_stdout_samples": [],
+    "malformed_jsonl_count": 0,
+    "rpc_errors": [],
+    "collector_events": []
+  },
+  "samples": [
+    {
+      "elapsed_s": 0.164,
+      "ok_calls": 7,
+      "err_calls": 0,
+      "collector_pid": 21,
+      "collector_coverage_gap": false,
+      "proxy": {
+        "rss_kib": 54860,
+        "pss_kib": 48642,
+        "fds": 18,
+        "cpu_s": 0.41
+      },
+      "collector": {
+        "rss_kib": 4000,
+        "pss_kib": 2245,
+        "fds": 34,
+        "cpu_s": 0.02
+      },
+      "win_p50_ms": 2.638,
+      "win_p95_ms": 155.53
+    },
+    {
+      "elapsed_s": 5.196,
+      "ok_calls": 757,
+      "err_calls": 0,
+      "collector_pid": 21,
+      "collector_coverage_gap": false,
+      "proxy": {
+        "rss_kib": 56796,
+        "pss_kib": 50578,
+        "fds": 18,
+        "cpu_s": 0.77
+      },
+      "collector": {
+        "rss_kib": 4000,
+        "pss_kib": 2245,
+        "fds": 34,
+        "cpu_s": 0.03
+      },
+      "win_p50_ms": 0.7,
+      "win_p95_ms": 2.373
+    },
+    {
+      "elapsed_s": 10.296,
+      "ok_calls": 1376,
+      "err_calls": 0,
+      "collector_pid": 21,
+      "collector_coverage_gap": false,
+      "proxy": {
+        "rss_kib": 58020,
+        "pss_kib": 51802,
+        "fds": 18,
+        "cpu_s": 1.0
+      },
+      "collector": {
+        "rss_kib": 4000,
+        "pss_kib": 2245,
+        "fds": 34,
+        "cpu_s": 0.04
+      },
+      "win_p50_ms": 0.582,
+      "win_p95_ms": 1.959
+    }
+  ]
+}

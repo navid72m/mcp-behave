@@ -6,7 +6,7 @@ Employs a bounded queue; on overflow drops events and records a `telemetry_drop`
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 try:
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX fallback
@@ -21,9 +21,12 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from .events import BehavioralEvent, KIND_TELEMETRY_DROP
+
+if TYPE_CHECKING:
+    from .qualification_storage import EvidenceArchive
 
 DEFAULT_MAX_JSONL_BYTES = 50 * 1024 * 1024  # 50 MiB per active/rotated JSONL file
 DEFAULT_MAX_JSONL_BACKUPS = 3               # up to 3 rotated archives per session
@@ -92,6 +95,7 @@ class TelemetryStore:
         max_sqlite_events: int = DEFAULT_MAX_SQLITE_EVENTS,
         retention_interval_s: float = DEFAULT_RETENTION_INTERVAL_S,
         wal_checkpoint_bytes: int = DEFAULT_WAL_CHECKPOINT_BYTES,
+        evidence_archive: Optional[EvidenceArchive] = None,
     ):
         self.session_id = session_id
         self.server_id = server_id
@@ -119,6 +123,26 @@ class TelemetryStore:
         # Bounded event queue, drop tracking, and explicit storage health state
         self._queue: queue.Queue[Optional[BehavioralEvent]] = queue.Queue(maxsize=queue_size)
         self._critical_pending: list[BehavioralEvent] = []
+        self._archive = evidence_archive
+        self._qualification_capacity = evidence_archive is not None and evidence_archive.capacity
+        if self._qualification_capacity:
+            self.max_sqlite_events = 0
+            self.retention_interval_s = 0
+        self._emission_receipts = threading.local() if self._archive is not None else None
+        self._emission_attempts = 0
+        self._unaccounted_emissions = 0
+        self._admission_attempts = 0
+        self._admitted = 0
+        self._rejected_closed = 0
+        self._consumed = 0
+        self._generated = 0
+        self._jsonl_written = 0
+        self._jsonl_flushed = 0
+        self._sqlite_committed = 0
+        self._sqlite_transaction_failures = 0
+        self._admission_closed = False
+        self._terminal_submitted = False
+        self._final_drain_finished = False
         self._dropped_count = 0
         self._total_queue_drops = 0
         self._dropped_flush_events = 0
@@ -127,6 +151,7 @@ class TelemetryStore:
         self._intentional_pruned_rows = 0
         self._rotated_jsonl_files = 0
         self._wal_checkpoints = 0
+        self._wal_checkpoint_busy = 0
         self._storage_degraded = False
         self._last_storage_error: Optional[str] = None
         self._last_error_log_ts: Optional[float] = None
@@ -140,7 +165,8 @@ class TelemetryStore:
 
         # Auto-clean expired sessions and telemetry records on startup
         try:
-            self.cleanup_retention(self.retention_days)
+            if not self._qualification_capacity:
+                self.cleanup_retention(self.retention_days)
         except Exception:
             pass
 
@@ -185,11 +211,46 @@ class TelemetryStore:
                 with closing(sqlite3.connect(self.db_file, timeout=30.0)) as conn:
                     with conn:
                         conn.execute("PRAGMA busy_timeout = 30000")
-                        conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
+                        deleted = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount
+                    if deleted > 0:
+                        with self._lock:
+                            self._intentional_pruned_rows += deleted
             except Exception:
                 pass
 
         return purged
+
+    def _configure_qualification_sqlite(self, conn: sqlite3.Connection) -> None:
+        if not self._qualification_capacity:
+            return
+        from .qualification_storage import DB_MAX_BYTES
+
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        if page_size != 4096:
+            raise OSError("qualification SQLite requires 4096-byte pages")
+        pages = DB_MAX_BYTES // page_size
+        if conn.execute(f"PRAGMA max_page_count={pages}").fetchone()[0] != pages:
+            raise OSError("qualification SQLite database exceeded its page budget")
+        conn.execute("PRAGMA cache_spill=OFF")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA busy_timeout=100")
+
+    def _reserve_qualification_wal(self, conn: sqlite3.Connection) -> None:
+        if not self._qualification_capacity:
+            return
+        from .qualification_storage import WAL_RESET_BYTES
+
+        wal = self.state_dir / "telemetry.db-wal"
+        try:
+            high = wal.stat().st_size
+        except FileNotFoundError:
+            return
+        if high >= WAL_RESET_BYTES:
+            busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy or (wal.exists() and wal.stat().st_size >= WAL_RESET_BYTES):
+                raise OSError("qualification WAL budget blocked by a reader")
+            with self._lock:
+                self._wal_checkpoints += 1
 
     def _init_sqlite(self) -> None:
         """Create telemetry database table and indices if they do not exist."""
@@ -200,6 +261,7 @@ class TelemetryStore:
                         conn.execute("PRAGMA busy_timeout = 30000")
                         conn.execute("PRAGMA journal_mode=WAL")
                         conn.execute("PRAGMA synchronous=NORMAL")
+                        self._configure_qualification_sqlite(conn)
                         conn.execute(
                             """
                             CREATE TABLE IF NOT EXISTS events (
@@ -280,9 +342,12 @@ class TelemetryStore:
     ) -> None:
         """Append a manifest snapshot to manifest_history with its approved_state ('trusted' | 'untrusted')."""
         try:
-            with closing(sqlite3.connect(self.db_file, timeout=15.0)) as conn:
+            lock = self._archive.sqlite_lock if self._qualification_capacity else nullcontext()
+            with lock, closing(sqlite3.connect(self.db_file, timeout=15.0)) as conn:
                 with conn:
                     conn.execute("PRAGMA busy_timeout = 15000")
+                    self._configure_qualification_sqlite(conn)
+                    self._reserve_qualification_wal(conn)
                     conn.execute(
                         """
                         INSERT INTO manifest_history (server_id, ts, manifest_json, approved_state)
@@ -290,50 +355,65 @@ class TelemetryStore:
                         """,
                         (server_id, time.time(), json.dumps(manifest), approved_state),
                     )
-        except Exception:
-            pass
+        except Exception as exc:
+            if self._qualification_capacity:
+                self._record_storage_error("sqlite", exc)
 
     def record(self, event: BehavioralEvent) -> bool:
-        """Enqueue an event for background recording without blocking.
-
-        Returns True if enqueued, False if dropped due to queue overflow.
-        """
-        # Ensure session_id and server_id are attached
-        if not event.session_id:
-            event.session_id = self.session_id
-        if not event.server_id:
-            event.server_id = self.server_id
-        if event.timestamp is None:
-            event.timestamp = time.time()
-
-        try:
-            self._queue.put_nowait(event)
-            return True
-        except queue.Full:
-            with self._lock:
-                self._dropped_count += 1
-                self._total_queue_drops += 1
-            return False
+        """Return whether the event was admitted to background storage."""
+        return self._admit(event, critical=False)
 
     def record_critical(self, event: BehavioralEvent, timeout: float = 0.5) -> bool:
-        """Enqueue a critical lifecycle/shutdown diagnostic, falling back to a reserved slot if the queue is full."""
+        """Admit a critical diagnostic, reserving space if the normal queue is full."""
+        return self._admit(event, critical=True)
+
+    def record_qualified(self, event: BehavioralEvent, *, critical: bool = False) -> bool:
+        """Observe the submission before calling an admission hook."""
+        receipts = self._emission_receipts
+        if receipts is None:
+            return self.record_critical(event) if critical else self.record(event)
+        previous = getattr(receipts, "pending", None)
+        receipt = [event, 0]
+        receipts.pending = receipt
+        with self._lock:
+            self._emission_attempts += 1
+        try:
+            return self.record_critical(event) if critical else self.record(event)
+        finally:
+            receipts.pending = previous
+            if receipt[1] != 1:
+                with self._lock:
+                    self._unaccounted_emissions += 1
+
+    def _admit(self, event: BehavioralEvent, *, critical: bool) -> bool:
         if not event.session_id:
             event.session_id = self.session_id
         if not event.server_id:
             event.server_id = self.server_id
         if event.timestamp is None:
             event.timestamp = time.time()
-        try:
-            self._queue.put_nowait(event)
+
+        with self._lock:
+            if self._emission_receipts is not None:
+                receipt = getattr(self._emission_receipts, "pending", None)
+                if receipt is not None and receipt[0] is event:
+                    receipt[1] += 1
+            self._admission_attempts += 1
+            if self._admission_closed or self._terminal_submitted:
+                self._rejected_closed += 1
+                return False
+            try:
+                self._queue.put_nowait(event)
+            except queue.Full:
+                if not critical or len(self._critical_pending) >= 16:
+                    self._dropped_count += 1
+                    self._total_queue_drops += 1
+                    return False
+                self._critical_pending.append(event)
+            self._admitted += 1
+            if self._archive is not None and self._archive.enforce_terminal and event.kind == "session_end":
+                self._terminal_submitted = True
             return True
-        except queue.Full:
-            with self._lock:
-                if len(self._critical_pending) < 16:
-                    self._critical_pending.append(event)
-                    return True
-                self._dropped_count += 1
-                self._total_queue_drops += 1
-            return False
 
     def get_dropped_count(self) -> int:
         """Return the number of events dropped due to queue overflow."""
@@ -347,6 +427,7 @@ class TelemetryStore:
                 not self._storage_degraded
                 and self._total_queue_drops == 0
                 and self._dropped_flush_events == 0
+                and self._rejected_closed == 0
             )
             return {
                 "storage_degraded": self._storage_degraded,
@@ -358,7 +439,25 @@ class TelemetryStore:
                 "jsonl_write_failures": self._jsonl_write_failures,
                 "sqlite_write_failures": self._sqlite_write_failures,
                 "wal_checkpoints": self._wal_checkpoints,
+                "wal_checkpoint_busy": self._wal_checkpoint_busy,
                 "last_storage_error": self._last_storage_error,
+                "admission_attempts": self._admission_attempts,
+                "emission_attempts": self._emission_attempts,
+                "unaccounted_emissions": self._unaccounted_emissions,
+                "admitted": self._admitted,
+                "rejected_closed": self._rejected_closed,
+                "consumed": self._consumed,
+                "outstanding": self._admitted - self._consumed,
+                "generated": self._generated,
+                "jsonl_written": self._jsonl_written,
+                "jsonl_flushed": self._jsonl_flushed,
+                "sqlite_committed": self._sqlite_committed,
+                "jsonl_outstanding": self._consumed + self._generated - self._jsonl_flushed,
+                "sqlite_outstanding": self._consumed + self._generated - self._sqlite_committed,
+                "sqlite_transaction_failures": self._sqlite_transaction_failures,
+                "admission_closed": self._admission_closed,
+                "writer_terminated": not self._writer_thread.is_alive(),
+                "final_drain_finished": self._final_drain_finished,
             }
 
     def _record_storage_error(self, source: str, exc: object, dropped: int = 0) -> None:
@@ -458,12 +557,12 @@ class TelemetryStore:
         if jsonl_fp is not None:
             try:
                 jsonl_fp.flush()
-            except Exception:
-                pass
+            except Exception as exc:
+                self._record_storage_error("jsonl", exc)
             try:
                 jsonl_fp.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                self._record_storage_error("jsonl", exc)
 
         try:
             if self.max_jsonl_backups <= 0:
@@ -489,6 +588,19 @@ class TelemetryStore:
 
         return self._open_jsonl()
 
+    def _rollback_sqlite(self, db_conn: sqlite3.Connection) -> bool:
+        try:
+            if getattr(db_conn, "in_transaction", False):
+                db_conn.rollback()
+        except Exception as exc:
+            self._record_storage_error("sqlite", exc)
+            try:
+                db_conn.close()
+            except Exception:
+                pass
+            return False
+        return True
+
     def _enforce_sqlite_bounds(self, db_conn: Optional[sqlite3.Connection], force_truncate_wal: bool = False) -> None:
         """Prune excess logical rows and checkpoint SQLite WAL within bounded thresholds."""
         if db_conn is None:
@@ -504,12 +616,14 @@ class TelemetryStore:
                     """,
                     (self.max_sqlite_events - 1,),
                 )
-                if cur.rowcount and cur.rowcount > 0:
+                db_conn.commit()
+                if cur.rowcount > 0:
                     with self._lock:
                         self._intentional_pruned_rows += cur.rowcount
-                db_conn.commit()
             except Exception as exc:
                 self._record_storage_error("sqlite", f"row pruning failed: {exc}")
+                if not self._rollback_sqlite(db_conn):
+                    return
 
         # Checkpoint WAL when it exceeds wal_checkpoint_bytes or on explicit periodic maintenance
         wal_path = self.state_dir / "telemetry.db-wal"
@@ -523,11 +637,33 @@ class TelemetryStore:
         if force_truncate_wal or (self.wal_checkpoint_bytes > 0 and wal_size >= self.wal_checkpoint_bytes):
             try:
                 mode = "TRUNCATE" if (self.wal_checkpoint_bytes > 0 and wal_size >= self.wal_checkpoint_bytes) else "PASSIVE"
-                db_conn.execute(f"PRAGMA wal_checkpoint({mode})")
+                busy, frames, checkpointed = db_conn.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()
                 with self._lock:
-                    self._wal_checkpoints += 1
+                    if busy or frames != checkpointed:
+                        self._wal_checkpoint_busy += 1
+                    else:
+                        self._wal_checkpoints += 1
             except Exception as exc:
                 self._record_storage_error("sqlite", f"wal_checkpoint failed: {exc}")
+
+    def _take_pending_diagnostics(self, batch_events: list[BehavioralEvent]) -> None:
+        with self._lock:
+            pending_drops = self._dropped_count
+            self._dropped_count = 0
+            self._consumed += len(self._critical_pending)
+            batch_events.extend(self._critical_pending)
+            self._critical_pending.clear()
+            if pending_drops:
+                self._generated += 1
+        if pending_drops:
+            batch_events.append(BehavioralEvent(
+                event="telemetry_drop",
+                session_id=self.session_id,
+                server_id=self.server_id,
+                kind=KIND_TELEMETRY_DROP,
+                timestamp=time.time(),
+                payload={"dropped_count": pending_drops},
+            ))
 
     def _writer_loop(self) -> None:
         """Background thread loop consuming events and writing to JSONL and SQLite."""
@@ -537,6 +673,7 @@ class TelemetryStore:
             db_conn.execute("PRAGMA busy_timeout = 30000")
             db_conn.execute("PRAGMA journal_mode = WAL")
             db_conn.execute("PRAGMA synchronous = NORMAL")
+            self._configure_qualification_sqlite(db_conn)
         except Exception as exc:
             self._record_storage_error("sqlite", exc)
             db_conn = None
@@ -550,31 +687,14 @@ class TelemetryStore:
 
         while not self._stop_event.is_set() or not self._queue.empty():
             try:
-                # Check if drops or reserved critical events need to be emitted
-                with self._lock:
-                    pending_drops = self._dropped_count
-                    if pending_drops > 0:
-                        self._dropped_count = 0
-                    critical_events = list(self._critical_pending)
-                    self._critical_pending.clear()
-                if critical_events:
-                    batch_events.extend(critical_events)
-                if pending_drops > 0:
-                    drop_event = BehavioralEvent(
-                        event="telemetry_drop",
-                        session_id=self.session_id,
-                        server_id=self.server_id,
-                        kind=KIND_TELEMETRY_DROP,
-                        timestamp=time.time(),
-                        payload={"dropped_count": pending_drops},
-                    )
-                    batch_events.append(drop_event)
-
+                self._take_pending_diagnostics(batch_events)
                 item = self._queue.get(timeout=0.2)
                 if item is None:
                     # Sentinel for shutdown
                     break
                 batch_events.append(item)
+                with self._lock:
+                    self._consumed += 1
             except queue.Empty:
                 pass
 
@@ -601,11 +721,16 @@ class TelemetryStore:
         while not self._queue.empty():
             try:
                 item = self._queue.get_nowait()
-                if item:
+                if item is not None:
                     batch_events.append(item)
+                    with self._lock:
+                        self._consumed += 1
             except queue.Empty:
                 break
 
+        # Admission is closed, so this also captures overflows that occurred
+        # after the last periodic loss sample and reserved events at shutdown.
+        self._take_pending_diagnostics(batch_events)
         if batch_events:
             jsonl_fp = self._flush_batch(batch_events, jsonl_fp, db_conn)
 
@@ -614,13 +739,20 @@ class TelemetryStore:
         if jsonl_fp:
             try:
                 jsonl_fp.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                self._record_storage_error("jsonl", exc)
         if db_conn:
             try:
                 db_conn.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                self._record_storage_error("sqlite", exc)
+        if self._archive is not None:
+            try:
+                self._archive.finish_segment()
+            except OSError as exc:
+                self._record_storage_error("archive", exc)
+        with self._lock:
+            self._final_drain_finished = self._admission_closed and self._consumed == self._admitted
 
     def _flush_batch(
         self,
@@ -654,9 +786,19 @@ class TelemetryStore:
         if jsonl_fp is not None:
             try:
                 payload_lines = "".join(evt.to_json() + "\n" for evt in events)
-                jsonl_fp.write(payload_lines)
+                if self._qualification_capacity:
+                    from .qualification_storage import MAX_WRITE_BATCH_BYTES
+                    if len(payload_lines.encode("utf-8")) > MAX_WRITE_BATCH_BYTES:
+                        raise OSError("qualification JSONL write batch exceeded its byte budget")
+                if jsonl_fp.write(payload_lines) != len(payload_lines):
+                    raise OSError("short telemetry JSONL write")
+                with self._lock:
+                    self._jsonl_written += len(events)
                 jsonl_fp.flush()
-                self._jsonl_bytes_written += len(payload_lines.encode("utf-8"))
+                with self._lock:
+                    self._jsonl_flushed += len(events)
+                payload_bytes = payload_lines.encode("utf-8")
+                self._jsonl_bytes_written += len(payload_bytes)
                 jsonl_ok = True
             except Exception as exc:
                 self._record_storage_error("jsonl", exc, dropped=0)
@@ -665,6 +807,12 @@ class TelemetryStore:
                 except Exception:
                     pass
                 jsonl_fp = None
+
+        if jsonl_ok and self._archive is not None:
+            try:
+                self._archive.append(self._rotated_jsonl_files, payload_bytes, len(events))
+            except OSError as exc:
+                self._record_storage_error("archive", exc)
 
         # 2. SQLite
         sqlite_ok = False
@@ -686,25 +834,32 @@ class TelemetryStore:
                             evt.evidence_tier,
                             payload_json,
                         ))
-                    db_conn.executemany(
-                        """
-                        INSERT INTO events (
-                            ts, session_id, server_id, kind, pid, ppid, request_id, evidence_tier, payload_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        db_rows,
-                    )
-                    db_conn.commit()
+                    lock = self._archive.sqlite_lock if self._qualification_capacity else nullcontext()
+                    with lock:
+                        self._reserve_qualification_wal(db_conn)
+                        db_conn.executemany(
+                            """
+                            INSERT INTO events (
+                                ts, session_id, server_id, kind, pid, ppid, request_id, evidence_tier, payload_json
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            db_rows,
+                        )
+                        db_conn.commit()
+                    with self._lock:
+                        self._sqlite_committed += len(events)
                     sqlite_ok = True
                     break
-                except sqlite3.OperationalError as exc:
+                except Exception as exc:
+                    with self._lock:
+                        self._sqlite_transaction_failures += 1
+                    # A failed executemany() can leave an inserted prefix.
+                    if not self._rollback_sqlite(db_conn):
+                        break
                     msg = str(exc).lower()
-                    if ("locked" in msg or "busy" in msg) and attempt < 9:
+                    if isinstance(exc, sqlite3.OperationalError) and ("locked" in msg or "busy" in msg) and attempt < 9:
                         time.sleep(0.02 * (attempt + 1))
                         continue
-                    self._record_storage_error("sqlite", exc)
-                    break
-                except Exception as exc:
                     self._record_storage_error("sqlite", exc)
                     break
 
@@ -716,9 +871,12 @@ class TelemetryStore:
 
     def close(self, timeout: float = 2.0) -> None:
         """Signal worker to finish and wait for queue drain."""
-        self._stop_event.set()
-        try:
-            self._queue.put_nowait(None)
-        except queue.Full:
-            pass
+        with self._lock:
+            if not self._admission_closed:
+                self._admission_closed = True
+                self._stop_event.set()
+                try:
+                    self._queue.put_nowait(None)
+                except queue.Full:
+                    pass
         self._writer_thread.join(timeout=timeout)

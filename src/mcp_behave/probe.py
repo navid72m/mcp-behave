@@ -3,7 +3,7 @@ prompts) with synthesized inputs, and record both the server's self-declared
 manifest and the raw syscall trace of what it actually did.
 
 No judgements here -- that's report.py."""
-import asyncio, hashlib, json, os, pathlib, platform, re, shutil, signal, sys, tempfile
+import asyncio, hashlib, json, os, pathlib, platform, re, shutil, signal, sys, tempfile, time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, Optional, Tuple
 from mcp import ClientSession, StdioServerParameters
@@ -400,17 +400,10 @@ def _tracer_setup(server_cmd: list[str], trace_file: str,
         return server_cmd, "", {}
 
     if tracer_override == "ebpf":
-        from .ebpf import is_ebpf_supported
-        supported, reason = is_ebpf_supported()
-        if not supported and os.environ.get("MCP_BEHAVE_MOCK_EBPF") != "1":
-            raise RuntimeError(
-                f"Requested tracer 'ebpf' is unavailable: {reason}. "
-                "Use --tracer auto or --no-trace."
-            )
-        return server_cmd, "ebpf", {
-            "MCP_BEHAVE_TRACE_FILE": trace_file,
-            "MCP_BEHAVE_TRACER": "ebpf",
-        }
+        raise RuntimeError(
+            "Requested tracer 'ebpf' is not supported for 'audit' in this experimental release "
+            "(wrap-only monitoring). Use 'mcp-behave wrap --tracer ebpf' or 'mcp-behave --tracer auto'."
+        )
 
     if platform.system() == "Darwin":
         if tracer_override and tracer_override not in ("dylib", "native", "auto"):
@@ -1856,6 +1849,8 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
     (an injected dylib on macOS, LD_PRELOAD or strace on Linux) or container sandbox
     (Docker/Podman) and connect via stdio.
     By default runs in an isolated canary environment to protect host files and credentials."""
+    if tracer == "ebpf":
+        raise RuntimeError("Experimental eBPF supports wrap monitoring only")
     target_out_dir = out_dir or OUT_DIR
     target_trace_file = os.path.join(target_out_dir, "trace.log")
     target_manifest_file = os.path.join(target_out_dir, "manifest.json")
@@ -1887,6 +1882,13 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
 
     cleaned_env, canary_dir = _build_isolated_env(env_overlay if syscalls_available else {}, unsafe_host=unsafe_host)
 
+    ebpf_sync_dir: str | None = None
+    ebpf_collector = None
+    ebpf_pid_fifo: str | None = None
+    ebpf_go_fifo: str | None = None
+    ebpf_pid_rd_fd: int | None = None
+    ebpf_go_rd_fd: int | None = None
+
     try:
         if active_sandbox:
             from . import sandbox as sandbox_mod
@@ -1902,6 +1904,29 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
                                            env=cleaned_env)
             syscalls_available = False
             tracer_name = f"sandbox-{active_sandbox}"
+        elif tracer_name == "ebpf":
+            from .ebpf import EbpfCollector, find_ebpf_artifacts
+            ebpf_sync_dir = tempfile.mkdtemp(prefix="mcpb_ebpf_sync_")
+            ebpf_pid_fifo = os.path.join(ebpf_sync_dir, "pid.fifo")
+            ebpf_go_fifo = os.path.join(ebpf_sync_dir, "go.fifo")
+            os.mkfifo(ebpf_pid_fifo, 0o600)
+            os.mkfifo(ebpf_go_fifo, 0o600)
+            # Pre-open read ends non-blocking so barrier open() never deadlocks
+            ebpf_pid_rd_fd = os.open(ebpf_pid_fifo, os.O_RDONLY | os.O_NONBLOCK)
+            ebpf_go_rd_fd = os.open(ebpf_go_fifo, os.O_RDONLY | os.O_NONBLOCK)
+            ebpf_collector = EbpfCollector()
+            col_bin, _ = find_ebpf_artifacts()
+            barrier_bin = os.path.join(os.path.dirname(col_bin), "mcp-behave-ebpf-barrier") if col_bin else ""
+            if not (os.path.isfile(barrier_bin) and os.access(barrier_bin, os.X_OK)):
+                raise RuntimeError(
+                    "Requested tracer 'ebpf' is unavailable: native pre-exec barrier "
+                    "'mcp-behave-ebpf-barrier' is missing or not executable."
+                )
+            params = StdioServerParameters(
+                command=barrier_bin,
+                args=[ebpf_pid_fifo, ebpf_go_fifo, "--", *server_cmd],
+                env=cleaned_env,
+            )
         elif syscalls_available:
             params = StdioServerParameters(command=trace_cmd[0], args=trace_cmd[1:],
                                            env=cleaned_env)
@@ -1912,11 +1937,81 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
             params = StdioServerParameters(command=server_cmd[0], args=server_cmd[1:],
                                            env=cleaned_env)
 
+        t_stdio_enter = time.monotonic_ns()
         async with stdio_client(params) as (read, write):
+            t_pid_wait0 = time.monotonic_ns()
+            if ebpf_collector is not None and ebpf_pid_rd_fd is not None and ebpf_go_fifo:
+                loop = asyncio.get_running_loop()
+                pid_future: asyncio.Future[bytes] = loop.create_future()
+
+                def _on_pid_readable():
+                    try:
+                        data = os.read(ebpf_pid_rd_fd, 64)
+                        if data and not pid_future.done():
+                            pid_future.set_result(data)
+                    except BlockingIOError:
+                        pass
+                    except Exception as exc:
+                        if not pid_future.done():
+                            pid_future.set_exception(exc)
+
+                loop.add_reader(ebpf_pid_rd_fd, _on_pid_readable)
+                try:
+                    pid_bytes = await asyncio.wait_for(pid_future, timeout=5.0)
+                finally:
+                    loop.remove_reader(ebpf_pid_rd_fd)
+                    os.close(ebpf_pid_rd_fd)
+                    ebpf_pid_rd_fd = None
+
+                target_pid = int(pid_bytes.decode("utf-8").strip())
+                t_col0 = time.monotonic_ns()
+                ebpf_collector.start(target_pid=target_pid)
+                go_wfd = os.open(ebpf_go_fifo, os.O_WRONLY)
+                try:
+                    os.write(go_wfd, b"1")
+                finally:
+                    os.close(go_wfd)
+                    if ebpf_go_rd_fd is not None:
+                        os.close(ebpf_go_rd_fd)
+                        ebpf_go_rd_fd = None
+                t_go = time.monotonic_ns()
+            else:
+                t_col0 = t_go = t_pid_wait0
+
+            t_ex0 = time.monotonic_ns()
             async with ClientSession(read, write) as session:
                 tools_meta, resources_meta, prompts_meta, stats, tool_outputs, tool_history = await _exercise(
                     session, call_timeout, fuzz=fuzz, trace_file=target_trace_file, rounds=rounds,
                     server_cmd=server_cmd, probe_profile=probe_profile)
+            t_ex1 = time.monotonic_ns()
+
+        if ebpf_collector is not None:
+            t_stop_all0 = time.monotonic_ns()
+            ebpf_events = ebpf_collector.stop()
+            t_trace_w0 = time.monotonic_ns()
+            health = ebpf_collector.health
+            health["probe_timings_ms"] = {
+                "barrier_spawn_to_pid_ms": round((t_col0 - t_stdio_enter) / 1e6, 3),
+                "collector_start_ms": round((t_go - t_col0) / 1e6, 3),
+                "mcp_exercise_ms": round((t_ex1 - t_ex0) / 1e6, 3),
+                "collector_stop_and_decode_ms": round((t_trace_w0 - t_stop_all0) / 1e6, 3),
+            }
+            stats["ebpf_health"] = health
+            with open(target_trace_file, "a", encoding="utf-8") as tf:
+                for evt in ebpf_events:
+                    if evt.event == "file_write" and evt.target:
+                        tf.write(f"W {evt.target}\n")
+                    elif evt.event == "file_open" and evt.target:
+                        tf.write(f"F {evt.target}\n")
+                    elif evt.event == "network_connect" and evt.destination_ip:
+                        tf.write(f"N {evt.destination_ip} {evt.destination_port or 0}\n")
+                    elif evt.event == "unix_socket_connect" and evt.target:
+                        tf.write(f"U {evt.target}\n")
+                    elif evt.event == "process_exec" and evt.target:
+                        tf.write(f"X {evt.target}\n")
+            health["probe_timings_ms"]["trace_log_write_ms"] = round((time.monotonic_ns() - t_trace_w0) / 1e6, 3)
+            if not health.get("ready") or health.get("collector_rc") not in (0, None):
+                syscalls_available = False
 
         stats["rounds"] = rounds
         stats["tracer"] = tracer_name or ("stdio" if syscalls_available else "none")
@@ -1927,6 +2022,19 @@ async def run(server_cmd: list[str], call_timeout: float = DEFAULT_CALL_TIMEOUT,
                         manifest_file=target_manifest_file, trace_file=target_trace_file,
                         sandbox=active_sandbox, tool_history=tool_history)
     finally:
+        for fd_ref in (ebpf_pid_rd_fd, ebpf_go_rd_fd):
+            if fd_ref is not None:
+                try:
+                    os.close(fd_ref)
+                except OSError:
+                    pass
+        if ebpf_collector is not None and ebpf_collector._running:
+            try:
+                ebpf_collector.stop()
+            except Exception:
+                pass
+        if ebpf_sync_dir and os.path.exists(ebpf_sync_dir):
+            shutil.rmtree(ebpf_sync_dir, ignore_errors=True)
         if canary_dir and os.path.exists(canary_dir):
             try:
                 shutil.rmtree(canary_dir, ignore_errors=True)

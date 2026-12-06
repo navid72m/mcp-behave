@@ -1,0 +1,53 @@
+{
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64",
+    "container": "Docker/OrbStack ubuntu:24.04 (virtualized aarch64)"
+  },
+  "profile": {
+    "workload_openat_count": 20000,
+    "raw_target_ms": 4.84,
+    "ebpf_devnull_target_ms": 13.12,
+    "ebpf_devnull_stats": {
+      "shutdown": true,
+      "events_received": 20004,
+      "ringbuf_drops": 0,
+      "map_insert_fails": 0,
+      "inflight_drops": 0,
+      "invalid_records": 0,
+      "timings_us": {
+        "open_us": 1164,
+        "load_us": 21485,
+        "attach_us": 825,
+        "reg_rb_us": 60,
+        "poll_us": 113834,
+        "drain_us": 6,
+        "stats_us": 5499,
+        "cleanup_us": 22510
+      }
+    },
+    "ebpf_jsonl_target_ms": 13.19,
+    "ebpf_jsonl_stats": {
+      "shutdown": true,
+      "events_received": 19630,
+      "ringbuf_drops": 374,
+      "map_insert_fails": 0,
+      "inflight_drops": 0,
+      "invalid_records": 0,
+      "timings_us": {
+        "open_us": 179,
+        "load_us": 25260,
+        "attach_us": 578,
+        "reg_rb_us": 69,
+        "poll_us": 116347,
+        "drain_us": 13,
+        "stats_us": 68,
+        "cleanup_us": 22488
+      }
+    },
+    "python_jsonl_decode_ms": 83.02,
+    "python_events_to_profile_ms": 4.05,
+    "decoded_event_count": 19630
+  }
+}

@@ -1,0 +1,83 @@
+diff --git a/src/mcp_behave/probe.py b/src/mcp_behave/probe.py
+index 43ba84a..93b896a 100644
+--- a/src/mcp_behave/probe.py
++++ b/src/mcp_behave/probe.py
+@@ -400,17 +400,11 @@ def _tracer_setup(server_cmd: list[str], trace_file: str,
+         return server_cmd, "", {}
+ 
+     if tracer_override == "ebpf":
+-        from .ebpf import is_ebpf_supported
+-        supported, reason = is_ebpf_supported()
+-        if not supported and os.environ.get("MCP_BEHAVE_MOCK_EBPF") != "1":
+-            raise RuntimeError(
+-                f"Requested tracer 'ebpf' is unavailable: {reason}. "
+-                "Use --tracer auto or --no-trace."
+-            )
+-        return server_cmd, "ebpf", {
+-            "MCP_BEHAVE_TRACE_FILE": trace_file,
+-            "MCP_BEHAVE_TRACER": "ebpf",
+-        }
++        raise RuntimeError(
++            "Requested tracer 'ebpf' is unavailable in this release: "
++            "no active kernel eBPF collector is installed. "
++            "Use --tracer auto, --tracer preload, --tracer strace, or --no-trace."
++        )
+ 
+     if platform.system() == "Darwin":
+         if tracer_override and tracer_override not in ("dylib", "native", "auto"):
+diff --git a/src/mcp_behave/report.py b/src/mcp_behave/report.py
+index d427379..f6889ab 100644
+--- a/src/mcp_behave/report.py
++++ b/src/mcp_behave/report.py
+@@ -664,8 +664,8 @@ def compute_audit_confidence(manifest: dict, profile: dict | None = None) -> dic
+         tracer_fidelity = "LOW"
+         tracer_desc = "untraced / manifest analysis only"
+     elif tracer in ("ebpf", "linux-ebpf"):
+-        tracer_fidelity = "HIGH"
+-        tracer_desc = "Linux kernel eBPF tracepoints (CO-RE)"
++        tracer_fidelity = "LOW"
++        tracer_desc = "Linux kernel eBPF tracepoints (inactive in this release)"
+     elif tracer in ("dylib", "macos-dylib"):
+         tracer_fidelity = "MEDIUM-HIGH"
+         tracer_desc = "macOS DYLD library interposition"
+diff --git a/tests/test_ebpf.py b/tests/test_ebpf.py
+index ea4c161..65c1aeb 100644
+--- a/tests/test_ebpf.py
++++ b/tests/test_ebpf.py
+@@ -161,3 +161,36 @@ def test_explicit_unavailable_tracer_fails_before_launching_target(tmp_path, cap
+ 
+     with pytest.raises(RuntimeError, match="unavailable"):
+         probe.detect_tracer("ebpf")
++
++
++def test_v058_ebpf_always_fails_fast_even_when_supported_or_mocked(monkeypatch, tmp_path):
++    """Ensure --tracer ebpf never runs untraced even if is_ebpf_supported() is True."""
++    import pytest
++    from mcp_behave import cli, probe
++    from mcp_behave import ebpf as ebpf_mod
++
++    monkeypatch.setenv("MCP_BEHAVE_MOCK_EBPF", "1")
++    monkeypatch.setattr(ebpf_mod, "is_ebpf_supported", lambda: (True, "mocked-linux"))
++
++    marker = tmp_path / "should_not_exist"
++    rc = cli.main([
++        "--tracer", "ebpf",
++        "python3", "-c", f"import pathlib; pathlib.Path({str(marker)!r}).touch()",
++    ])
++    assert rc == 2
++    assert not marker.exists()
++    with pytest.raises(RuntimeError, match="unavailable"):
++        probe.detect_tracer("ebpf")
++
++
++def test_v058_ebpf_never_reports_high_fidelity():
++    """Ensure report.compute_audit_confidence never reports HIGH fidelity for inactive ebpf."""
++    from mcp_behave.report import compute_audit_confidence
++
++    manifest = {
++        "tools": [{"name": "ping"}],
++        "syscalls_available": True,
++        "_stats": {"tracer": "ebpf", "rounds": 1, "tools": {"called": 1, "executed_ok": 1, "tools_executed_count": 1}},
++    }
++    res = compute_audit_confidence(manifest)
++    assert res["tracer_fidelity"] == "LOW"

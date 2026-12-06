@@ -156,8 +156,123 @@ def test_explicit_unavailable_tracer_fails_before_launching_target(tmp_path, cap
     assert rc == 2
     assert not marker.exists()
     err = capsys.readouterr().err
-    assert "unavailable" in err.lower()
+    assert "wrap-only monitoring" in err.lower()
     assert "--tracer auto" in err
 
-    with pytest.raises(RuntimeError, match="unavailable"):
+    rc_wrap = cli.main([
+        "wrap", "--tracer", "ebpf", "--",
+        "python3", "-c", f"import pathlib; pathlib.Path({str(marker)!r}).touch()",
+    ])
+    assert rc_wrap == 2
+    assert not marker.exists()
+    err_wrap = capsys.readouterr().err
+    assert "unavailable" in err_wrap.lower()
+
+    rc_enforce = cli.main([
+        "wrap", "--enforce", "--tracer", "ebpf", "--",
+        "python3", "-c", f"import pathlib; pathlib.Path({str(marker)!r}).touch()",
+    ])
+    assert rc_enforce == 2
+    assert not marker.exists()
+
+    with pytest.raises(RuntimeError, match="wrap-only monitoring"):
+        probe.detect_tracer("ebpf")
+
+
+def test_v1_struct_abi_layout_and_decode():
+    """Verify v1 aligned 344-byte struct mcp_event ABI matches collector.c / mcp_behave.h."""
+    fmt = "<IIIIIIQ16s256sIHHI16siBB6s"
+    assert struct.calcsize(fmt) == 344
+
+    # 1. Failed openat (ENOENT = -2) with truncated=1
+    raw_open = struct.pack(
+        fmt,
+        1,          # schema_version
+        3,          # MCP_EVENT_OPEN
+        4242,       # pid (tgid)
+        4243,       # tid
+        4200,       # ppid
+        65534,      # uid
+        5_000_000_000,
+        b"static_bin\x00" + b"\x00" * 5,
+        b"/tmp/missing\x00" + b"\x00" * 243,
+        0,          # O_RDONLY
+        0, 0, 0,
+        b"\x00" * 16,
+        -2,         # -ENOENT
+        0,          # attempt=0 (outcome)
+        1,          # truncated=1
+        b"\x00" * 6,
+    )
+    evt = decode_mcp_event(raw_open)
+    assert evt is not None
+    assert evt.event == EVENT_FILE_OPEN
+    assert evt.pid == 4242
+    assert evt.return_code == -2
+    assert evt.extra.get("tid") == 4243
+    assert evt.extra.get("attempt") is False
+    assert evt.extra.get("truncated") is True
+
+    # 2. IPv6 connect (::1:8443)
+    ipv6_loopback = b"\x00" * 15 + b"\x01"
+    raw_v6 = struct.pack(
+        fmt,
+        1, 4, 4242, 4242, 4200, 65534, 6_000_000_000,
+        b"go_srv\x00" + b"\x00" * 9,
+        b"\x00" * 256,
+        0,
+        10,         # AF_INET6
+        8443,
+        0,
+        ipv6_loopback,
+        -111,       # -ECONNREFUSED
+        0, 0, b"\x00" * 6,
+    )
+    evt6 = decode_mcp_event(raw_v6)
+    assert evt6 is not None
+    assert evt6.event == EVENT_NETWORK_CONNECT
+    assert evt6.destination_ip == "::1"
+    assert evt6.destination_port == 8443
+    assert evt6.return_code == -111
+
+
+def test_ebpf_never_reports_high_fidelity_when_collector_inactive_or_failed():
+    """Regression test: inactive or failed eBPF collector must never yield HIGH tracer_fidelity."""
+    from mcp_behave.report import compute_audit_confidence
+
+    manifest_inactive = {
+        "tools": [{"name": "ping"}],
+        "syscalls_available": True,
+        "_stats": {
+            "tracer": "ebpf",
+            "rounds": 1,
+            "tools": {"called": 1, "executed_ok": 1, "tools_executed_count": 1},
+        },
+    }
+    res_inactive = compute_audit_confidence(manifest_inactive)
+    assert res_inactive["tracer_fidelity"] == "LOW"
+
+    manifest_crashed = {
+        "tools": [{"name": "ping"}],
+        "syscalls_available": True,
+        "_stats": {
+            "tracer": "ebpf",
+            "rounds": 1,
+            "tools": {"called": 1, "executed_ok": 1, "tools_executed_count": 1},
+            "ebpf_health": {"ready": True, "collector_rc": 1},
+        },
+    }
+    res_crashed = compute_audit_confidence(manifest_crashed)
+    assert res_crashed["tracer_fidelity"] == "LOW"
+
+
+def test_ebpf_fails_fast_even_with_mock_env_var(monkeypatch):
+    """Regression test: MCP_BEHAVE_MOCK_EBPF=1 must not allow untraced --tracer ebpf execution."""
+    import pytest
+    from mcp_behave import ebpf as ebpf_mod
+    from mcp_behave import probe
+
+    monkeypatch.setenv("MCP_BEHAVE_MOCK_EBPF", "1")
+    monkeypatch.setattr(ebpf_mod, "is_ebpf_supported", lambda: (False, "unsupported-test"))
+    with pytest.raises(RuntimeError, match="wrap-only monitoring"):
         probe.detect_tracer("ebpf")

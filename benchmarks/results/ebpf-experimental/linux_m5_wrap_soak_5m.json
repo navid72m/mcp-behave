@@ -1,0 +1,139 @@
+{
+  "environment": {
+    "os": "Linux-7.0.14-orbstack-00380-ga7e0a2dc9535-aarch64-with-glibc2.39",
+    "kernel": "7.0.14-orbstack-00380-ga7e0a2dc9535",
+    "arch": "aarch64"
+  },
+  "duration_s": 300,
+  "ok_calls": 12401,
+  "total_telemetry_events": 174,
+  "session_end_payload": {
+    "exit_code": 0,
+    "sig": null,
+    "os_tracing_final": "active",
+    "dropped_records": 0,
+    "telemetry_complete": false
+  },
+  "samples": [
+    {
+      "elapsed_s": 0.0,
+      "proxy_rss_kib": 54516,
+      "proxy_fds": 17,
+      "ok_calls": 1
+    },
+    {
+      "elapsed_s": 15.0,
+      "proxy_rss_kib": 56896,
+      "proxy_fds": 17,
+      "ok_calls": 634
+    },
+    {
+      "elapsed_s": 30.0,
+      "proxy_rss_kib": 57888,
+      "proxy_fds": 17,
+      "ok_calls": 1268
+    },
+    {
+      "elapsed_s": 45.0,
+      "proxy_rss_kib": 57888,
+      "proxy_fds": 17,
+      "ok_calls": 1917
+    },
+    {
+      "elapsed_s": 60.0,
+      "proxy_rss_kib": 57888,
+      "proxy_fds": 17,
+      "ok_calls": 2568
+    },
+    {
+      "elapsed_s": 75.1,
+      "proxy_rss_kib": 57888,
+      "proxy_fds": 17,
+      "ok_calls": 3202
+    },
+    {
+      "elapsed_s": 90.1,
+      "proxy_rss_kib": 57888,
+      "proxy_fds": 17,
+      "ok_calls": 3814
+    },
+    {
+      "elapsed_s": 105.1,
+      "proxy_rss_kib": 57888,
+      "proxy_fds": 17,
+      "ok_calls": 4426
+    },
+    {
+      "elapsed_s": 120.1,
+      "proxy_rss_kib": 57888,
+      "proxy_fds": 17,
+      "ok_calls": 5039
+    },
+    {
+      "elapsed_s": 135.1,
+      "proxy_rss_kib": 58016,
+      "proxy_fds": 17,
+      "ok_calls": 5651
+    },
+    {
+      "elapsed_s": 150.1,
+      "proxy_rss_kib": 48748,
+      "proxy_fds": 17,
+      "ok_calls": 6261
+    },
+    {
+      "elapsed_s": 165.1,
+      "proxy_rss_kib": 48812,
+      "proxy_fds": 17,
+      "ok_calls": 6869
+    },
+    {
+      "elapsed_s": 180.1,
+      "proxy_rss_kib": 48812,
+      "proxy_fds": 17,
+      "ok_calls": 7474
+    },
+    {
+      "elapsed_s": 195.1,
+      "proxy_rss_kib": 48812,
+      "proxy_fds": 17,
+      "ok_calls": 8087
+    },
+    {
+      "elapsed_s": 210.1,
+      "proxy_rss_kib": 48812,
+      "proxy_fds": 17,
+      "ok_calls": 8698
+    },
+    {
+      "elapsed_s": 225.2,
+      "proxy_rss_kib": 48812,
+      "proxy_fds": 17,
+      "ok_calls": 9306
+    },
+    {
+      "elapsed_s": 240.2,
+      "proxy_rss_kib": 48004,
+      "proxy_fds": 17,
+      "ok_calls": 9917
+    },
+    {
+      "elapsed_s": 255.2,
+      "proxy_rss_kib": 48004,
+      "proxy_fds": 17,
+      "ok_calls": 10532
+    },
+    {
+      "elapsed_s": 270.2,
+      "proxy_rss_kib": 48068,
+      "proxy_fds": 17,
+      "ok_calls": 11162
+    },
+    {
+      "elapsed_s": 285.2,
+      "proxy_rss_kib": 46380,
+      "proxy_fds": 17,
+      "ok_calls": 11788
+    }
+  ]
+}

@@ -8,7 +8,7 @@
 
 Open-source runtime security auditing and monitoring for MCP servers. Detect unexpected file access, network connections, process activity and behavioral changes, and investigate recorded activity from your AI assistant.
 
-[![Version: 0.7.0](https://img.shields.io/badge/version-0.7.0-blue.svg)](https://pypi.org/project/mcp-behave/0.7.0/)
+[![Version: 0.8.0](https://img.shields.io/badge/version-0.8.0-blue.svg)](https://pypi.org/project/mcp-behave/0.8.0/)
 [![CI](https://github.com/navid72m/mcp-behave/actions/workflows/ci.yml/badge.svg)](https://github.com/navid72m/mcp-behave/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/mcp-behave.svg)](https://pypi.org/project/mcp-behave/)
 [![npm](https://img.shields.io/npm/v/mcp-behave.svg)](https://www.npmjs.com/package/mcp-behave)
@@ -25,7 +25,7 @@ On macOS or Linux, install [uv](https://docs.astral.sh/uv/getting-started/instal
 Close your AI client, then run:
 
 ```bash
-uvx mcp-behave@0.7.0 setup
+uvx mcp-behave@0.8.0 setup
 ```
 
 1. Select your existing client configuration and the local MCP servers to monitor.
@@ -35,7 +35,7 @@ uvx mcp-behave@0.7.0 setup
 The wizard preserves existing server arguments and environment, creates a private configuration backup and prints a rollback command. Preview without writing:
 
 ```bash
-uvx mcp-behave@0.7.0 setup --dry-run
+uvx mcp-behave@0.8.0 setup --dry-run
 ```
 
 **Supported configuration layouts:** Claude Desktop, Claude Code, Cursor, Codex, Antigravity, Gemini CLI, VS Code, Cline, Roo Code, Windsurf and Zed.
@@ -80,7 +80,7 @@ The demo records a baseline, checks the unchanged server and detects a synthetic
 **Audit a server** — replace the target with its actual launch command:
 
 ```bash
-uvx mcp-behave@0.7.0 audit -- python -m your_mcp_server
+uvx mcp-behave@0.8.0 audit -- python -m your_mcp_server
 ```
 
 Use `--json` or `--sarif` for CI integration.
@@ -88,16 +88,22 @@ Use `--json` or `--sarif` for CI integration.
 **Monitor manually** — use this as your client's stdio server launch command:
 
 ```bash
-uvx mcp-behave@0.7.0 wrap --server my-server -- python -m your_mcp_server
+uvx mcp-behave@0.8.0 wrap --server my-server -- python -m your_mcp_server
 ```
 
-**Investigate with your AI assistant** — enable the optional security assistant during setup, or configure `uvx mcp-behave@0.7.0 serve` as a separate local stdio MCP server using the same state directory as the proxy. After generating monitored activity, ask:
+**Investigate with your AI assistant** — enable the optional security assistant during setup, or configure `uvx mcp-behave@0.8.0 serve` as a separate local stdio MCP server using the same state directory as the proxy. After generating monitored activity, ask:
 
 > What MCP activity was recorded? Investigate the latest session and explain any coverage gaps.
 
 
 
 [Wrap + Serve walkthrough](examples/demo/WRAP_SERVE.md)
+
+### Experimental Linux eBPF monitoring
+
+Experimental Linux eBPF monitoring is available through `mcp-behave wrap --tracer ebpf -- <server-command>` with a protected administrator-prepared installation. It monitors selected file (`openat`), connection (`connect`), and process lifecycle (`fork`/`exec`/`exit`) activity of a newly started trusted MCP server and enrolled descendants. The default tracing selection remains the existing native interposition path (`--tracer auto`). Follow the [experimental eBPF guide](docs/experimental-ebpf.md) and [protected deployment guide](docs/research/ebpf/protected-deployment.md) for the approved collector, barrier, BPF object, account, namespace, and cleanup requirements.
+
+This backend is monitoring-only. Its supported envelope excludes `audit`, `--enforce`, arbitrary PID attachment, adversarial same-UID isolation, foreign PID/time/user namespaces, automatic collector recovery, and non-Linux operation. The 5.11 kernel version is a feature floor together with BTF, tracefs, and the required attachment points; the native two-hour endurance observation (`570,956` RPCs, `0` errors, `1,100,867` native events, `known_zero` measured native pipeline loss) applies to the tested Linux `x86_64` Ubuntu 24.04 (`6.8.0-151-generic`) protected deployment. Standard packages install without eBPF dependencies or prebuilt collector artifacts.
 
 ## How it works
 

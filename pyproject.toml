@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-behave"
-version = "0.7.0"
+version = "0.8.0"
 description = "Runtime behavioral auditor for MCP servers — scope-violation detection via native libc interposition & runtime tracing"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -44,6 +44,10 @@ mcp-behave-server = "mcp_behave.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_behave"]
+exclude = [
+    "src/mcp_behave/ebpf/build/**",
+    "src/mcp_behave/ebpf/build",
+]
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -51,4 +55,8 @@ include = [
     "/README.md",
     "/LICENSE",
     "/pyproject.toml",
+]
+exclude = [
+    "src/mcp_behave/ebpf/build/**",
+    "src/mcp_behave/ebpf/build",
 ]

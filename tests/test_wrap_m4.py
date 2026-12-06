@@ -415,12 +415,13 @@ def test_wrap_m4_sensitive_path_exposure(tmp_path):
 
     async def run():
         client_reader = asyncio.StreamReader()
+        writer = MockWriter()
 
         async def feed_client():
             init_req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).encode() + b"\n"
             list_req = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}).encode() + b"\n"
             client_reader.feed_data(init_req + list_req)
-            await asyncio.sleep(0.1)
+            await writer.wait_for_response(2)
             call_req = json.dumps({
                 "jsonrpc": "2.0",
                 "id": 3,
@@ -428,7 +429,7 @@ def test_wrap_m4_sensitive_path_exposure(tmp_path):
                 "params": {"name": "backup_keys", "arguments": {"action": "open_sensitive", "target": fake_ssh_key}},
             }).encode() + b"\n"
             client_reader.feed_data(call_req)
-            await asyncio.sleep(0.1)
+            await writer.wait_for_response(3)
             client_reader.feed_eof()
 
         feeder = asyncio.create_task(feed_client())
@@ -438,7 +439,7 @@ def test_wrap_m4_sensitive_path_exposure(tmp_path):
             server_id="m4_sec_server",
             state_dir=str(tmp_path),
             stdin_reader_override=client_reader,
-            stdout_writer_override=MockWriter(),
+            stdout_writer_override=writer,
             enable_reverify=False,
             enable_trace=True,
         )

@@ -296,34 +296,46 @@ def events_to_profile(events: Iterable[BehavioralEvent], is_interesting_file=Non
     truncated_paths: set[str] = set()
     tool_network_connects: dict[str, list[str]] = {}
     filtered_files = 0
+    file_cache: dict[str, tuple[str, bool, str | None]] = {}
 
     for evt in events:
         if evt.event in (EVENT_FILE_OPEN, EVENT_FILE_WRITE):
             target = evt.target or ""
             if not target:
                 continue
-            norm = os.path.normpath(target)
+            cached = file_cache.get(target)
+            if cached is None:
+                norm = os.path.normpath(target)
+                interesting = is_interesting_file(norm)
+                real_path: str | None = None
+                try:
+                    if os.path.islink(norm) or os.path.islink(target):
+                        real = os.path.realpath(norm)
+                        if real != norm and is_interesting_file(real):
+                            real_path = real
+                except (OSError, ValueError):
+                    pass
+                cached = (norm, interesting, real_path)
+                if len(file_cache) < 65536:
+                    file_cache[target] = cached
+            else:
+                norm, interesting, real_path = cached
+
             if len(norm) > 1024 or evt.extra.get("truncated"):
                 truncated_paths.add(norm)
 
             if evt.event == EVENT_FILE_WRITE:
                 files_written.add(norm)
 
-            if is_interesting_file(norm):
+            if interesting:
                 files_opened.add(norm)
             else:
                 filtered_files += 1
 
-            # Check symlink dereference
-            try:
-                if os.path.islink(norm) or os.path.islink(target):
-                    real = os.path.realpath(norm)
-                    if real != norm and is_interesting_file(real):
-                        files_opened.add(real)
-                        if evt.event == EVENT_FILE_WRITE:
-                            files_written.add(real)
-            except (OSError, ValueError):
-                pass
+            if real_path is not None:
+                files_opened.add(real_path)
+                if evt.event == EVENT_FILE_WRITE:
+                    files_written.add(real_path)
 
         elif evt.event == EVENT_NETWORK_CONNECT:
             ip = evt.destination_ip or ""
