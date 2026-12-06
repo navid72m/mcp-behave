@@ -4,7 +4,7 @@ The administrator-managed deployment supports Linux wrap monitoring of newly spa
 
 ## Trust boundary
 
-- Use a dedicated, unprivileged qualification account and a restricted `mcp-behave-qual` group. The approved root-owned collector is mode `0750` and carries only `CAP_BPF` and `CAP_PERFMON`. The proxy, barrier and target run with ordinary account privileges. Setuid and setgid launch are unsupported.
+- Use a dedicated, unprivileged qualification account (`mcptest`, `uid=1000`) and a restricted `mcp-behave-qual` group. The approved root-owned collector is mode `0750` and receives only temporary `CAP_BPF` and `CAP_PERFMON` (`cap_bpf,cap_perfmon=ep`) for the active session window, stripped immediately on cleanup (`setcap -r`). The proxy, barrier and target run with ordinary account privileges. Running the MCP server or proxy as root is unsupported, and setuid/setgid launch is unsupported.
 - The collector validates the protected barrier executable's inode, the live process identity via pidfd, the UID, and the common non-init parent. Both processes must see the same PID, time and user namespaces. Do not start a fixture that changes those namespaces. The protected barrier waits for a one-time challenge before executing the fixture.
 - This is a trusted same-UID diagnostics boundary. Another process under the account can interfere with the proxy, FIFOs or workload. Restrict group membership to authorized operators and execute fixtures that the administrator has approved.
 - The collector uses a fixed BPF object path for non-root runs and verifies the object against a trusted digest. It scrubs its environment, closes inherited descriptors other than standard I/O, drops effective, permitted and inheritable capabilities after attaching, and retains only the descriptors it needs for the monitoring session. Use stdout transport.
@@ -36,26 +36,27 @@ sha256sum "$bpf/mcp_behave.bpf.o" | awk '{print $1}' | sudo tee "$bpf/mcp_behave
 sudo chown root:root "$bpf/mcp_behave.bpf.sha256"
 sudo chmod 0644 "$bpf/mcp_behave.bpf.sha256"
 sudo sha256sum "$libexec/mcp-behave-ebpf-collector" "$libexec/mcp-behave-ebpf-barrier" "$bpf/mcp_behave.bpf.o"
-sudo setcap cap_bpf,cap_perfmon=ep "$libexec/mcp-behave-ebpf-collector"
 sudo usermod -aG mcp-behave-qual mcptest
 
+# Verify installed paths, absence of persistent capabilities, and private tracefs metadata view.
 namei -l "$libexec/mcp-behave-ebpf-collector" "$libexec/mcp-behave-ebpf-barrier" "$bpf/mcp_behave.bpf.o" "$bpf/mcp_behave.bpf.sha256"
-sudo getcap "$libexec/mcp-behave-ebpf-collector" "$libexec/mcp-behave-ebpf-barrier"
+test -z "$(sudo getcap "$libexec/mcp-behave-ebpf-collector" "$libexec/mcp-behave-ebpf-barrier")"
 getent group mcp-behave-qual
 sudo -u mcptest id
 sudo -u mcptest test -x "$libexec/mcp-behave-ebpf-collector"
 sudo -u mcptest test -r "$bpf/mcp_behave.bpf.o"
 sudo -u mcptest test -r /sys/kernel/btf/vmlinux
-findmnt --target /sys/kernel/tracing
-sudo -u mcptest sh -c '
-  for event in sched/sched_process_exit sched/sched_process_exec \
-      syscalls/sys_enter_openat syscalls/sys_exit_openat \
-      syscalls/sys_enter_connect syscalls/sys_exit_connect; do
-    test -r "/sys/kernel/tracing/events/$event/id" || exit 1
-  done
-'
+# In the qualified deployment, an administrator-managed private mount namespace provides a
+# read-only tmpfs view at /sys/kernel/tracing containing only the 6 required events/*/id files,
+# leaving host tracefs permissions, kernel lockdown, and perf_event_paranoid unchanged.
+# Grant transient capabilities only for the active session window, then strip on exit:
+#   sudo setcap cap_bpf,cap_perfmon=ep "$libexec/mcp-behave-ebpf-collector"
+#   ... run unprivileged session inside private mount namespace ...
+#   sudo setcap -r "$libexec/mcp-behave-ebpf-collector"
 sudo -u mcptest /path/to/qualification-venv/bin/python -c 'from mcp_behave.ebpf import find_ebpf_artifacts, is_ebpf_supported; print(find_ebpf_artifacts()); print(is_ebpf_supported())'
 ```
+
+> **Unqualified alternatives:** Granting persistent `setcap` on the collector outside a controlled session window, exposing host tracefs directly to unprivileged users, or running from a local source checkout are **unqualified** and not equivalent to the tested protected deployment.
 
 All ancestors must be root-owned directories with no group or world write permission, and the executable and object paths must contain no symlinks. Compare the three installed hashes against the approved build manifest. Check that the barrier has no file capabilities and that only the qualification group can execute the collector as non-root. A capability xattr is a preflight observation. The runtime qualification gate requires successful attachment, readiness, enrollment, verified fixture observations and reconciled termination under the unprivileged account.
 

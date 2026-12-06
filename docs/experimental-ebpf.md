@@ -1,6 +1,6 @@
 # Experimental Linux eBPF Backend (`--tracer ebpf`)
 
-> **Experimental Status:** The eBPF backend is **opt-in and experimental**. See the current independent review handoff for exact candidate evidence. Native privileged `x86_64` integration and endurance qualification are pending. The default backend (`--tracer auto`) remains libc interposition (`LD_PRELOAD` / `DYLD_INSERT_LIBRARIES`).
+> **Experimental Status:** The eBPF backend is **opt-in and experimental**. An administrator-prepared Linux `x86_64` deployment (Ubuntu 24.04, kernel `6.8.0-151-generic`) completed native qualification including a 7,200.024-second endurance workload (`570,956` RPCs, `0` errors, `known_zero` measured native pipeline loss). This is not a universal production certification. The default backend (`--tracer auto`) remains libc interposition (`LD_PRELOAD` / `DYLD_INSERT_LIBRARIES`).
 
 ## 1. What eBPF Monitoring Provides & Scope Boundary
 
@@ -13,8 +13,8 @@
 
 | Platform / Arch | Status |
 | :--- | :--- |
-| Linux `aarch64` | Experimental development and qualification platform |
-| Linux `x86_64` | **NOT TESTED** (standalone qualification required) |
+| Linux `x86_64` | **Qualified experimental platform** (Ubuntu 24.04, kernel `6.8.0-151-generic`, administrator-prepared deployment) |
+| Linux `aarch64` | Development, build, and regression validated (no two-hour native endurance) |
 | macOS / Windows | **Not Supported** (use default `--tracer auto`) |
 
 **Required Linux kernel features:**
@@ -24,7 +24,7 @@
 
 ## 3. Installation & Build Prerequisites
 
-Standard `mcp-behave` wheel/sdist installations carry no mandatory eBPF dependencies. To enable `--tracer ebpf` on Linux, build the experimental native artifacts from source:
+Standard `mcp-behave` wheel/sdist installations and the npm launcher carry no mandatory eBPF dependencies or prebuilt collector binaries. To enable `--tracer ebpf` on Linux, build the experimental native artifacts from source and follow the administrator-prepared protected deployment procedure:
 
 ```bash
 # Debian/Ubuntu build dependencies:
@@ -32,9 +32,9 @@ Standard `mcp-behave` wheel/sdist installations carry no mandatory eBPF dependen
 make -C src/mcp_behave/ebpf clean all
 ```
 
-## 4. Privilege & Authorization Requirements (`ADR-F`)
+## 4. Privilege & Protected Deployment Requirements (`ADR-F`)
 
-See [protected deployment](research/ebpf/protected-deployment.md) for administrator installation and preflight. The restricted collector uses `CAP_BPF` and `CAP_PERFMON`. The proxy, barrier and trusted workload run unprivileged under the qualification account. Same-UID adversarial isolation is outside scope. Explicitly requesting eBPF on an unavailable configuration fails closed.
+See [protected deployment](research/ebpf/protected-deployment.md) for the qualified administrator installation, private tracefs metadata view, capability window, and cleanup checks. In the qualified deployment, the administrator installs verified collector, barrier, and BPF object artifacts; exposes only the required tracefs event IDs via a per-run read-only `tmpfs` mount namespace; grants temporary `CAP_BPF` and `CAP_PERFMON` to `mcp-behave-ebpf-collector` only for the session window; and runs the proxy, barrier, and trusted workload unprivileged (`uid=1000`), followed by capability removal (`setcap -r`). Same-UID adversarial isolation is outside scope. Explicitly requesting eBPF on an unavailable configuration fails closed.
 
 ## 5. Usage (`wrap` monitoring only)
 
@@ -50,9 +50,10 @@ mcp-behave wrap --tracer auto -- /path/to/mcp-server
 
 ## 6. Troubleshooting Common Startup Failures
 
-- **`Requested tracer 'ebpf' is unavailable: eBPF tracing requires root or CAP_BPF / CAP_PERFMON capability`:** Grant `cap_bpf,cap_perfmon+ep` to `mcp-behave-ebpf-collector` or run in an authorized privileged environment.
-- **`experimental eBPF collector artifacts are not built`:** Run `make -C src/mcp_behave/ebpf clean all`.
+- **`Requested tracer 'ebpf' is unavailable: eBPF tracing requires root or CAP_BPF / CAP_PERFMON capability`:** Use the administrator-prepared [protected deployment](research/ebpf/protected-deployment.md) with a transient collector capability window and private tracefs metadata mount. **Do not** run the MCP server or proxy as `root` merely to make eBPF initialization succeed, and do not treat arbitrary permanent `setcap` on checkout binaries as equivalent to the qualified deployment.
+- **`experimental eBPF collector artifacts are not built`:** Build the native artifacts (`make -C src/mcp_behave/ebpf clean all`) and have an administrator install and verify them under `/usr/local/libexec/mcp-behave/` and `/etc/mcp-behave/ebpf/` per [protected deployment](research/ebpf/protected-deployment.md).
 - **`Kernel BTF type information not found`:** Enable `CONFIG_DEBUG_INFO_BTF=y` in the Linux kernel.
+- **Interpreting `session_end.telemetry_complete`:** `session_end.telemetry_complete` is a legacy placeholder emitted as `false` before final storage drain completes. Qualification confirms storage completeness via `storage-completion.json` (`complete: true`, `final_drain_finished: true`) and `os_tracing_final` (`reconciled_collector_closure`).
 
 ## 7. Coverage, Attribution, Enforcement & Disclaimers
 
