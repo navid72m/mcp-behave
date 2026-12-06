@@ -304,7 +304,7 @@ class ManifestTracker:
         min_probe_interval: float = 10.0,
         pagination_timeout: float = 30.0,
         loop: Optional[asyncio.AbstractEventLoop] = None,
-        on_event_fn: Optional[Callable[[BehavioralEvent], None]] = None,
+        on_event_fn: Optional[Callable[[BehavioralEvent], bool | None]] = None,
         get_active_ids_fn: Optional[Callable[[], List[Any]]] = None,
         server_lock: Optional[ServerLock] = None,
         enforce: bool = False,
@@ -323,6 +323,7 @@ class ManifestTracker:
         self.pagination_timeout = pagination_timeout
         self.probe_timeout = probe_timeout
         self.on_event_fn = on_event_fn
+        self.producer_evidence = None
         self.get_active_ids_fn = get_active_ids_fn
         self.server_lock = server_lock
         self.enforce = enforce
@@ -633,6 +634,8 @@ class ManifestTracker:
 
     def schedule_client_tool_call(self, tool_name: Optional[str]) -> None:
         """Thread-safe scheduling of tool call count and reverification trigger."""
+        if self.producer_evidence is not None and not self.enable_reverify:
+            return  # qualification disables re-verification before creating the tracker
         self._schedule_coroutine(self.on_client_tool_call(tool_name))
 
     def schedule_reverify(self, source: str = "manual") -> None:
@@ -914,13 +917,21 @@ class ManifestTracker:
 
     def _finalize_client_partial_manifest(self) -> None:
         """Timeout handler for client pagination: finalize partial baseline."""
+        if self.producer_evidence is None:
+            self._emit_client_partial_manifest()
+        else:
+            with self.producer_evidence.operation("manifest"):
+                self._emit_client_partial_manifest()
+
+    def _emit_client_partial_manifest(self) -> None:
         if self._client_pending_tools:
             tools = list(self._client_pending_tools)
             self._client_pending_tools.clear()
             events = self._evaluate_tools_manifest(tools, drift_origin="client_visible", is_partial=True)
-            if self.on_event_fn:
-                for evt in events:
-                    self.on_event_fn(evt)
+            for evt in events:
+                admitted = self.on_event_fn(evt) if self.on_event_fn is not None else None
+                if self.producer_evidence is not None and admitted is not True:
+                    raise RuntimeError("qualification manifest callback did not confirm admission")
 
     def evaluate_package_identity(self) -> List[BehavioralEvent]:
         """Verify live resolved package identity against locked package baseline."""

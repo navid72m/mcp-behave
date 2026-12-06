@@ -245,22 +245,35 @@ def test_design_a_real_subprocess_protocol(mode, native_barrier, tmp_path, monke
         monkeypatch.setattr(mon, "_read_barrier_line", read)
         monkeypatch.setattr(mon, "_validate_enrolled_control", check)
         start = asyncio.create_task(mon.start_and_release(1.0, barrier_proc=child))
+
+        async def wait_for_startup_point(predicate):
+            try:
+                await wait_for(predicate)
+            except TimeoutError as sync_error:
+                if start.done() and not start.cancelled():
+                    startup_error = start.exception()
+                    if startup_error is not None:
+                        raise TimeoutError(
+                            f"{sync_error} ({mode}); startup failed: {startup_error}"
+                        ) from startup_error
+                raise
+
         try:
             if mode in ("barrier_death", "cancel_enrollment"):
-                await wait_for(lambda: (tmp_path / "go_sent").exists())
+                await wait_for_startup_point(lambda: (tmp_path / "go_sent").exists())
             if mode == "barrier_death":
                 child.kill()
                 await child.wait()
                 (tmp_path / "permit_notice").touch()
             if mode in CANCELLATIONS:
                 if mode in ("cancel_readiness", "cancel_cleanup"):
-                    await wait_for(lambda: (tmp_path / "collector_pid").exists())
+                    await wait_for_startup_point(lambda: (tmp_path / "collector_pid").exists())
                 elif mode in ("cancel_spawn", "cancel_nonce"):
-                    await wait_for(lambda: bool(collector_procs))
+                    await wait_for_startup_point(lambda: bool(collector_procs))
                 elif mode == "cancel_receipt":
-                    await wait_for(lambda: (tmp_path / "receipt").exists())
+                    await wait_for_startup_point(lambda: (tmp_path / "receipt").exists())
                 elif mode == "cancel_pid":
-                    await wait_for(lambda: mon._startup_phase == "WAIT_BARRIER_PID")
+                    await wait_for_startup_point(lambda: mon._startup_phase == "WAIT_BARRIER_PID")
                 start.cancel()
                 if mode == "cancel_cleanup":
                     await wait_for(lambda: (tmp_path / "term").exists())
@@ -311,7 +324,7 @@ def test_design_a_real_subprocess_protocol(mode, native_barrier, tmp_path, monke
                 (tmp_path / "release_stdout").touch()
             if not start.done():
                 start.cancel()
-                await asyncio.gather(start, return_exceptions=True)
+            await asyncio.gather(start, return_exceptions=True)
             await mon.stop()
             for proc in [child, *collector_procs]:
                 if proc.returncode is None:

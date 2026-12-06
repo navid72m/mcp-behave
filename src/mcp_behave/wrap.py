@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 from collections import deque
 import math
 import os
@@ -288,12 +289,6 @@ def _incomplete(resource: str, reason: object) -> None:
     print(f"mcp-behave wrap: incomplete cleanup of {resource}: {reason}", file=sys.stderr)
 
 
-def _close(resource, close, *args) -> None:
-    try:
-        close(*args)
-    except Exception as exc:
-        _incomplete(resource, exc)
-
 
 class _ClientOutputProtocol(asyncio.streams.FlowControlMixin):
     def __init__(self):
@@ -349,6 +344,9 @@ async def run_proxy(
     tracer: str = "auto",
     stdin_reader_override: Optional[asyncio.StreamReader] = None,
     stdout_writer_override: Optional[asyncio.StreamWriter] = None,
+    qualification_evidence: tuple[str, str] | None = None,
+    qualification_capacity: bool = False,
+    qualification_fingerprint: str | None = None,
 ) -> int:
     """Run the transparent proxy event loop."""
     if (tracer or "auto").lower() == "ebpf" and enforce:
@@ -374,19 +372,58 @@ async def run_proxy(
     session_id = uuid.uuid4().hex
     eff_server_id = server_id or derive_server_id(server_cmd)
 
+    archive = producer_evidence = None
+    if qualification_capacity and qualification_evidence is None:
+        raise ValueError("qualification capacity requires qualified evidence export")
+    if qualification_evidence is not None:
+        from .qualification_storage import EvidenceArchive, ProducerEvidence, EVIDENCE_BUDGET, QUAL_DISK_RESERVE_BYTES
+
+        directory, nonce = qualification_evidence
+        if tracer != "ebpf" or not enable_trace or not os.geteuid():
+            raise ValueError("qualification evidence requires unprivileged eBPF wrap")
+        if enable_reverify:
+            raise ValueError("qualification evidence requires --no-reverify")
+        if len(nonce) != 64 or any(c not in "0123456789abcdef" for c in nonce):
+            raise ValueError("invalid qualification evidence nonce")
+        if qualification_capacity:
+            from .ebpf.loader import is_ebpf_supported
+
+            supported, reason = is_ebpf_supported()
+            if not supported:
+                raise ValueError(f"eBPF qualification unavailable: {reason}")
+            if (max_jsonl_bytes != DEFAULT_MAX_JSONL_BYTES or max_jsonl_backups != DEFAULT_MAX_JSONL_BACKUPS
+                    or state_dir is None):
+                raise ValueError("qualification capacity requires the standard JSONL rotation settings and a private state directory")
+            disk = os.statvfs(directory)
+            if disk.f_bavail * disk.f_frsize < QUAL_DISK_RESERVE_BYTES:
+                raise ValueError("insufficient free disk for bounded qualification evidence")
+            if os.stat(Path(state_dir).parent).st_dev != os.stat(directory).st_dev:
+                raise ValueError("qualification state and evidence must be on the same filesystem")
+            archive = EvidenceArchive(directory, session_id, capacity=True, budget=EVIDENCE_BUDGET, enforce_terminal=True,
+                                      fingerprint=qualification_fingerprint)
+        else:
+            archive = EvidenceArchive(directory, session_id, enforce_terminal=True)
+        producer_evidence = ProducerEvidence()
+
     bus = EventBus()
-    telemetry = TelemetryStore(
-        session_id=session_id,
-        server_id=eff_server_id,
-        state_dir=state_dir,
-        log_content=log_content,
-        retention_days=retention_days,
-        max_jsonl_bytes=max_jsonl_bytes,
-        max_jsonl_backups=max_jsonl_backups,
-        max_sqlite_events=max_sqlite_events,
-        retention_interval_s=retention_interval_s,
-        wal_checkpoint_bytes=wal_checkpoint_bytes,
-    )
+    try:
+        telemetry = TelemetryStore(
+            session_id=session_id,
+            server_id=eff_server_id,
+            state_dir=state_dir,
+            log_content=log_content,
+            retention_days=retention_days,
+            max_jsonl_bytes=max_jsonl_bytes,
+            max_jsonl_backups=max_jsonl_backups,
+            max_sqlite_events=max_sqlite_events,
+            retention_interval_s=retention_interval_s,
+            wal_checkpoint_bytes=wal_checkpoint_bytes,
+            evidence_archive=archive,
+        )
+    except BaseException:
+        if archive is not None:
+            archive.close()
+        raise
 
     monitor = attribution_engine = tracer_server = ebpf_monitor = child_proc = spawn_task = None
     read_transport = w_transport = w_protocol = None
@@ -400,6 +437,43 @@ async def run_proxy(
     enforcement_failed = False
     enforcement_fail_reason: Optional[str] = None
     stdin_queue: Optional[_BoundedByteQueue] = None
+
+    runtime_cleanup_failed = False
+    closure_submitted = session_end_submitted = protocol_closed = False
+    ebpf_health: Optional[Dict[str, Any]] = None
+
+    def record_observed(event, *, critical=False):
+        if producer_evidence is not None:
+            return telemetry.record_qualified(event, critical=critical)
+        return telemetry.record_critical(event) if critical else telemetry.record(event)
+
+    def production(name):
+        return producer_evidence.operation(name) if producer_evidence is not None else nullcontext()
+
+    def _note_incomplete(resource, reason):
+        nonlocal runtime_cleanup_failed
+        runtime_cleanup_failed = True
+        _incomplete(resource, reason)
+
+    def _close_resource(resource, close, *args):
+        try:
+            close(*args)
+        except Exception as exc:
+            _note_incomplete(resource, exc)
+
+    def _close_protocol():
+        nonlocal protocol_closed
+        if monitor is not None and not protocol_closed:
+            _close_resource("monitor", monitor.close, WORKER_CLOSE_TIMEOUT)
+            protocol_closed = not monitor._worker_thread.is_alive()
+            if not protocol_closed:
+                _note_incomplete("monitor", "worker still running")
+            elif producer_evidence is not None:
+                # The worker may have scheduled pagination during its final drain.
+                monitor.manifest_tracker.stop()
+                _close_resource("pending manifest pagination", monitor.manifest_tracker._finalize_client_partial_manifest)
+                producer_evidence.close("protocol")
+                producer_evidence.close("manifest")
 
     def _trigger_fail_closed(reason: str) -> None:
         nonlocal enforcement_failed, enforcement_fail_reason
@@ -486,8 +560,8 @@ async def run_proxy(
             shutdown_gap_reason = "shutdown_drain_skipped"
         # Stop reading before close so a sender cannot prolong close by refilling the socket.
         tracer_server._stopped = True
-        _close("tracer", tracer_server.close)
-        _incomplete("tracer telemetry", "possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)")
+        _close_resource("tracer", tracer_server.close)
+        _note_incomplete("tracer telemetry", "possible loss of unread datagrams at shutdown (monitoring limitation; not a server fault)")
         if attribution_engine is not None and shutdown_gap_reason is not None:
             attribution_engine.record_telemetry_loss(
                 dropped_records=None,
@@ -508,7 +582,7 @@ async def run_proxy(
 
     def report_task_failure(task):
         if not task.cancelled() and task.exception() is not None:
-            _incomplete(task.get_coro().__name__, task.exception())
+            _note_incomplete(task.get_coro().__name__, task.exception())
 
     async def cleanup_child(proc, grace):
         try:
@@ -519,20 +593,20 @@ async def run_proxy(
             except ProcessLookupError:
                 pass
             except OSError as exc:
-                _incomplete("process group", exc)
+                _note_incomplete("process group", exc)
             raise
         except Exception as exc:
-            _incomplete("process group", exc)
+            _note_incomplete("process group", exc)
             return proc.returncode if proc.returncode is not None else 137
         finally:
             try:
                 if proc.stdin is not None and proc.stdin.transport.get_write_buffer_size():
-                    _close("child stdin transport", proc.stdin.transport.abort)
+                    _close_resource("child stdin transport", proc.stdin.transport.abort)
             except Exception as exc:
-                _incomplete("child stdin buffer inspection", exc)
+                _note_incomplete("child stdin buffer inspection", exc)
             finally:
                 if getattr(proc, "_transport", None) is not None:
-                    _close("subprocess transport", proc._transport.close)
+                    _close_resource("subprocess transport", proc._transport.close)
 
     def cleanup_late_spawn(task):
         if task.cancelled() or task.exception() is not None:
@@ -549,15 +623,15 @@ async def run_proxy(
             except ProcessLookupError:
                 pass
             except OSError as exc:
-                _incomplete("late process group", exc)
+                _note_incomplete("late process group", exc)
             if getattr(proc, "_transport", None) is not None:
-                _close("late subprocess transport", proc._transport.close)
+                _close_resource("late subprocess transport", proc._transport.close)
 
     async def cleanup_runtime(grace):
         nonlocal child_proc, exit_code, shutting_down
         shutting_down = True
         if read_transport is not None:
-            _close("client stdin transport", read_transport.close)
+            _close_resource("client stdin transport", read_transport.close)
 
         for task in tasks:
             if not task.done():
@@ -567,13 +641,13 @@ async def run_proxy(
             for task in done:
                 report_task_failure(task)
             for task in pending:
-                _incomplete(task.get_coro().__name__, "cancellation deadline expired")
+                _note_incomplete(task.get_coro().__name__, "cancellation deadline expired")
                 task.add_done_callback(report_task_failure)
 
         if child_proc is None and spawn_task is not None:
             done, _ = await asyncio.wait([spawn_task], timeout=SPAWN_HANDOFF_TIMEOUT)
             if not done:
-                _incomplete("subprocess spawn", "ownership handoff deadline expired")
+                _note_incomplete("subprocess spawn", "ownership handoff deadline expired")
                 spawn_task.add_done_callback(cleanup_late_spawn)
             elif not spawn_task.cancelled() and spawn_task.exception() is None:
                 child_proc = spawn_task.result()[0]
@@ -581,13 +655,13 @@ async def run_proxy(
             exit_code = await cleanup_child(child_proc, 0 if sig_received is not None else grace)
 
         if w_transport is not None:
-            _close("client stdout transport", w_transport.close)
+            _close_resource("client stdout transport", w_transport.close)
             done, _ = await asyncio.wait([w_protocol.closed], timeout=TRANSPORT_CLOSE_TIMEOUT)
             if not done:
-                _incomplete("client stdout transport", "flush deadline expired")
-                _close("client stdout transport", w_transport.abort)
+                _note_incomplete("client stdout transport", "flush deadline expired")
+                _close_resource("client stdout transport", w_transport.abort)
             elif w_protocol.closed.result() is not None:
-                _incomplete("client stdout transport", w_protocol.closed.result())
+                _note_incomplete("client stdout transport", w_protocol.closed.result())
 
     try:
         try:
@@ -650,12 +724,13 @@ async def run_proxy(
             prior_manifest = telemetry.get_last_trusted_manifest(eff_server_id)
 
             def on_attribution_gap(gap_evt: BehavioralEvent) -> None:
-                gap_evt.session_id = session_id
-                bus.publish_sync(gap_evt)
-                if (gap_evt.payload or {}).get("source") in ("tracer_shutdown", "protocol_ordering") and hasattr(telemetry, "record_critical"):
-                    telemetry.record_critical(gap_evt, timeout=0.5)
-                else:
-                    telemetry.record(gap_evt)
+                with production("runtime"):
+                    gap_evt.session_id = session_id
+                    bus.publish_sync(gap_evt)
+                    if (gap_evt.payload or {}).get("source") in ("tracer_shutdown", "protocol_ordering") and hasattr(telemetry, "record_critical"):
+                        record_observed(gap_evt, critical=True)
+                    else:
+                        record_observed(gap_evt)
 
             # Attribution Engine (Milestone 4)
             attribution_engine = AttributionEngine(
@@ -695,6 +770,7 @@ async def run_proxy(
                 live_identity=live_identity,
                 attribution_engine=attribution_engine,
                 prior_manifest=prior_manifest,
+                producer_evidence=producer_evidence,
             )
 
             # OS Sandboxing (Milestone 5)
@@ -711,20 +787,26 @@ async def run_proxy(
             tracing_reason = None
 
             def on_os_event(evt: BehavioralEvent) -> None:
-                attributed_evt, violations = attribution_engine.attribute_os_event(evt, ordering_uncertain=response_pending)
-                bus.publish_sync(attributed_evt)
-                telemetry.record(attributed_evt)
-                for v in violations:
-                    bus.publish_sync(v)
-                    telemetry.record(v)
-                    monitor._emit_alert(v)
-                if enforce and fail_mode == "fail-closed" and enable_trace:
-                    evt_payload = evt.payload or {}
-                    if evt.kind == KIND_TELEMETRY_DROP or (
-                        evt.kind == "blind_spot"
-                        and evt_payload.get("status") in ("uninstrumented_child", "degraded")
-                    ):
-                        _trigger_fail_closed(str(evt_payload.get("reason") or evt.event))
+                with production("native"):
+                    if producer_evidence is not None:
+                        health = ebpf_monitor.get_health()
+                        evt.extra["qualification_lifetime"] = [
+                            health[field] for field in ("generation_id", "target_pid", "target_start_ns")
+                        ]
+                    attributed_evt, violations = attribution_engine.attribute_os_event(evt, ordering_uncertain=response_pending)
+                    bus.publish_sync(attributed_evt)
+                    record_observed(attributed_evt)
+                    for v in violations:
+                        bus.publish_sync(v)
+                        record_observed(v)
+                        monitor._emit_alert(v)
+                    if enforce and fail_mode == "fail-closed" and enable_trace:
+                        evt_payload = evt.payload or {}
+                        if evt.kind == KIND_TELEMETRY_DROP or (
+                            evt.kind == "blind_spot"
+                            and evt_payload.get("status") in ("uninstrumented_child", "degraded")
+                        ):
+                            _trigger_fail_closed(str(evt_payload.get("reason") or evt.event))
 
             resolved_binary, _ = resolve_server_executable(sandboxed_cmd[0])
             npx_meta: Optional[Dict[str, Any]] = None
@@ -779,7 +861,7 @@ async def run_proxy(
                         },
                     )
                     bus.publish_sync(gap_evt)
-                    telemetry.record(gap_evt)
+                    record_observed(gap_evt)
                     monitor._emit_alert(gap_evt)
 
                 def _on_ebpf_recovered(attempt: int) -> None:
@@ -799,7 +881,7 @@ async def run_proxy(
                         },
                     )
                     bus.publish_sync(rec_evt)
-                    telemetry.record(rec_evt)
+                    record_observed(rec_evt)
 
                 ebpf_monitor = EbpfWrapMonitor(
                     session_id=session_id,
@@ -862,9 +944,9 @@ async def run_proxy(
                         except ProcessLookupError:
                             pass
                         except OSError as inner_exc:
-                            _incomplete("signal forwarding", inner_exc)
+                            _note_incomplete("signal forwarding", inner_exc)
                 except OSError as exc:
-                    _incomplete("signal forwarding", exc)
+                    _note_incomplete("signal forwarding", exc)
 
             for sig in (signal.SIGINT, signal.SIGTERM):
                 try:
@@ -920,7 +1002,7 @@ async def run_proxy(
                             },
                         )
                         bus.publish_sync(late_evt)
-                        telemetry.record(late_evt)
+                        record_observed(late_evt)
 
                     tracer_server.on_late_handshake_fn = _on_late_ready
                     blind_spot_evt = BehavioralEvent(
@@ -941,7 +1023,7 @@ async def run_proxy(
                         },
                     )
                     await bus.publish(blind_spot_evt)
-                    telemetry.record(blind_spot_evt)
+                    record_observed(blind_spot_evt)
                     monitor._emit_alert(blind_spot_evt)
 
                     if tracer_server.has_any_handshake():
@@ -952,65 +1034,70 @@ async def run_proxy(
                         tracing_reason = "dylib_handshake_timeout_or_sip_stripped"
 
             # Emit session start event with resolved binary and checksum
-            start_event = BehavioralEvent(
-                event="session_start",
-                session_id=session_id,
-                server_id=eff_server_id,
-                kind=KIND_SESSION_START,
-                timestamp=time.time(),
-                source="monitor",
-                evidence_tier="observed",
-                payload={
-                    "server_cmd": server_cmd,
-                    "sandboxed_cmd": sandboxed_cmd,
-                    "server_id": eff_server_id,
-                    "session_id": session_id,
-                    "resolved_command": resolved_cmd0,
-                    "effective_command": effective_cmd,
-                    "unwrap_reason": unwrap_reason,
-                    "npx_pre_resolution": npx_meta,
-                    "resolved_command_sha256": resolved_sha256,
-                    "augmented_path": augment_path,
-                    "package_identity": live_identity,
-                    "locked_server": server_lock.server_id if server_lock else None,
-                    "lockfile_path": str(resolved_lock_path) if resolved_lock_path else None,
-                    "lockfile_discovery_source": lockfile_source,
-                },
-            )
-            await bus.publish(start_event)
-            telemetry.record(start_event)
+            with production("lifecycle"):
+                start_event = BehavioralEvent(
+                    event="session_start",
+                    session_id=session_id,
+                    server_id=eff_server_id,
+                    kind=KIND_SESSION_START,
+                    timestamp=time.time(),
+                    source="monitor",
+                    evidence_tier="observed",
+                    payload={
+                        "server_cmd": server_cmd,
+                        "sandboxed_cmd": sandboxed_cmd,
+                        "server_id": eff_server_id,
+                        "session_id": session_id,
+                        "resolved_command": resolved_cmd0,
+                        "effective_command": effective_cmd,
+                        "unwrap_reason": unwrap_reason,
+                        "npx_pre_resolution": npx_meta,
+                        "resolved_command_sha256": resolved_sha256,
+                        "augmented_path": augment_path,
+                        "package_identity": live_identity,
+                        "locked_server": server_lock.server_id if server_lock else None,
+                        "lockfile_path": str(resolved_lock_path) if resolved_lock_path else None,
+                        "lockfile_discovery_source": lockfile_source,
+                    },
+                )
+                await bus.publish(start_event)
+                record_observed(start_event)
 
-            # Emit sandbox status event (Milestone 5)
-            sandbox_event = BehavioralEvent(
-                event="sandbox_status",
-                session_id=session_id,
-                server_id=eff_server_id,
-                kind=KIND_SANDBOX_STATUS,
-                timestamp=time.time(),
-                source="monitor",
-                evidence_tier="observed",
-                payload=sandbox_meta,
-            )
-            await bus.publish(sandbox_event)
-            telemetry.record(sandbox_event)
+                # Emit sandbox status event (Milestone 5)
+                sandbox_event = BehavioralEvent(
+                    event="sandbox_status",
+                    session_id=session_id,
+                    server_id=eff_server_id,
+                    kind=KIND_SANDBOX_STATUS,
+                    timestamp=time.time(),
+                    source="monitor",
+                    evidence_tier="observed",
+                    payload=sandbox_meta,
+                )
+                await bus.publish(sandbox_event)
+                record_observed(sandbox_event)
 
-            # Emit OS tracing status event (Milestone 4)
-            os_event = BehavioralEvent(
-                event="os_tracing_status",
-                session_id=session_id,
-                server_id=eff_server_id,
-                kind=KIND_OS_TRACING,
-                timestamp=time.time(),
-                source="monitor",
-                evidence_tier="observed",
-                payload={
-                    "status": tracing_status,
-                    "reason": tracing_reason,
-                    "backend": ("ebpf" if use_ebpf else "interposition") if tracing_status in ("active", "partial") else None,
-                },
-            )
-            await bus.publish(os_event)
-            telemetry.record(os_event)
+                # Emit OS tracing status event (Milestone 4)
+                os_event = BehavioralEvent(
+                    event="os_tracing_status",
+                    session_id=session_id,
+                    server_id=eff_server_id,
+                    kind=KIND_OS_TRACING,
+                    timestamp=time.time(),
+                    source="monitor",
+                    evidence_tier="observed",
+                    payload={
+                        "status": tracing_status,
+                        "reason": tracing_reason,
+                        "backend": ("ebpf" if use_ebpf else "interposition") if tracing_status in ("active", "partial") else None,
+                    },
+                )
+                if archive is not None and ebpf_monitor is not None:
+                    ready = ebpf_monitor.get_health()
+                    os_event.payload.update({key: ready[key] for key in
+                                             ("generation_id", "target_pid", "target_start_ns")})
+                await bus.publish(os_event)
+                record_observed(os_event)
 
             if enforce and fail_mode == "fail-closed" and enable_trace and tracing_status != "active":
                 _trigger_fail_closed(tracing_reason or "startup_tracing_not_active")
@@ -1031,7 +1118,7 @@ async def run_proxy(
                     except (io.UnsupportedOperation, AttributeError):
                         st = None
                     except (OSError, ValueError) as exc:
-                        _incomplete("client stdin", exc)
+                        _note_incomplete("client stdin", exc)
                         client_reader.feed_eof()
                         st = "eof"
 
@@ -1046,7 +1133,7 @@ async def run_proxy(
                                         break
                                     client_reader.feed_data(chunk)
                             except OSError as exc:
-                                _incomplete("client stdin", exc)
+                                _note_incomplete("client stdin", exc)
                             finally:
                                 client_reader.feed_eof()
                         start_task(_pump_regular_stdin())
@@ -1061,7 +1148,7 @@ async def run_proxy(
                                 lambda: reader_proto, sys.stdin.buffer
                             )
                         except (OSError, ValueError) as exc:
-                            _incomplete("client stdin", exc)
+                            _note_incomplete("client stdin", exc)
                             client_reader.feed_eof()
 
                 if stdout_writer_override:
@@ -1098,10 +1185,10 @@ async def run_proxy(
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if not done:
-                        _incomplete("child stdin flush", "deadline expired")
+                        _note_incomplete("child stdin flush", "deadline expired")
                     check_results(done)
                     if child_proc.stdin is not None:
-                        _close("child stdin", child_proc.stdin.close)
+                        _close_resource("child stdin", child_proc.stdin.close)
 
                 # Preserve a bounded opportunity to relay responses after EOF or root exit.
                 grace_deadline = loop.time() + grace_period
@@ -1111,7 +1198,7 @@ async def run_proxy(
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if not done:
-                        _incomplete("child stdout flush", "deadline expired")
+                        _note_incomplete("child stdout flush", "deadline expired")
                 check_results({task for task in tasks if task.done()})
 
         finally:
@@ -1124,32 +1211,38 @@ async def run_proxy(
                 if failure is None:
                     raise
             except Exception as exc:
-                _incomplete("proxy runtime", exc)
+                _note_incomplete("proxy runtime", exc)
                 if child_proc is not None and child_proc.returncode is not None:
                     exit_code = child_proc.returncode
 
         # Check for uninstrumented descendant processes or telemetry loss (Item 5, D1b, Mandatory Telemetry Fix, R2)
         dropped_total = 0
-        ebpf_health: Optional[Dict[str, Any]] = None
         if ebpf_monitor is not None:
             ebpf_health = await ebpf_monitor.stop()
+            if archive is not None:
+                # The client pumps and native producer have stopped. Drain
+                # pending protocol records before submitting lifecycle closure.
+                _close_protocol()
+                producer_evidence.close("native")
+                producer_evidence.close("runtime")
             dropped_total = ebpf_health["known_min_loss"]
             if ebpf_health.get("historical_coverage_degraded") or ebpf_health.get("loss_status") != "known_zero":
                 tracing_status = "partial"
-            final_os_payload = dict(ebpf_health)
-            final_os_payload["status"] = tracing_status
-            final_os_evt = BehavioralEvent(
-                event="os_tracing_status",
-                session_id=session_id,
-                server_id=eff_server_id,
-                kind=KIND_OS_TRACING,
-                timestamp=time.time(),
-                source="monitor",
-                evidence_tier="observed",
-                payload=final_os_payload,
-            )
-            await bus.publish(final_os_evt)
-            telemetry.record(final_os_evt)
+            with production("lifecycle"):
+                final_os_payload = dict(ebpf_health)
+                final_os_payload["status"] = tracing_status
+                final_os_evt = BehavioralEvent(
+                    event="os_tracing_status",
+                    session_id=session_id,
+                    server_id=eff_server_id,
+                    kind=KIND_OS_TRACING,
+                    timestamp=time.time(),
+                    source="monitor",
+                    evidence_tier="observed",
+                    payload=final_os_payload,
+                )
+                await bus.publish(final_os_evt)
+                closure_submitted = record_observed(final_os_evt)
         if tracer_server:
             _finalize_tracer_drain()
             uninstrumented = tracer_server.get_uninstrumented_descendants(grace_period=0.0)
@@ -1179,7 +1272,7 @@ async def run_proxy(
                     },
                 )
                 bus.publish_sync(partial_evt)
-                telemetry.record(partial_evt)
+                record_observed(partial_evt)
                 if enforce and fail_mode == "fail-closed" and enable_trace and (
                     dropped_total > 0 or uninstrumented or pid_degraded or tracing_status != "active" or enforcement_failed
                 ):
@@ -1210,7 +1303,7 @@ async def run_proxy(
                     },
                 )
                 bus.publish_sync(b_evt)
-                telemetry.record(b_evt)
+                record_observed(b_evt)
                 monitor._emit_alert(b_evt)
 
         # Save manifest history snapshot to SQLite (Item 3 & Smaller Fix 1)
@@ -1239,46 +1332,54 @@ async def run_proxy(
             exit_code = 2
 
         # Emit session end event
-        end_event = BehavioralEvent(
-            event="session_end",
-            session_id=session_id,
-            server_id=eff_server_id,
-            kind=KIND_SESSION_END,
-            timestamp=time.time(),
-            source="monitor",
-            evidence_tier="observed",
-            payload={
-                "exit_code": exit_code,
-                "sig": sig_received,
-                "os_tracing_final": tracing_status,
-                "dropped_records": dropped_total,
-                "telemetry_complete": False,
-            },
-        )
-        await bus.publish(end_event)
-        telemetry.record(end_event)
+        with production("lifecycle"):
+            end_event = BehavioralEvent(
+                event="session_end",
+                session_id=session_id,
+                server_id=eff_server_id,
+                kind=KIND_SESSION_END,
+                timestamp=time.time(),
+                source="monitor",
+                evidence_tier="observed",
+                payload={
+                    "exit_code": exit_code,
+                    "sig": sig_received,
+                    "os_tracing_final": tracing_status,
+                    "dropped_records": dropped_total,
+                    "telemetry_complete": False,
+                },
+            )
+            await bus.publish(end_event)
+            session_end_submitted = record_observed(end_event)
 
+        if producer_evidence is not None:
+            producer_evidence.close("lifecycle")
         return exit_code
     finally:
         if ebpf_monitor is not None:
             try:
                 await ebpf_monitor.stop()
             except Exception as exc:
-                _incomplete("eBPF collector cleanup", exc)
+                _note_incomplete("eBPF collector cleanup", exc)
         if tracer_server is not None:
             _finalize_tracer_drain()
             if os.path.lexists(tracer_server.sock_path):
-                _incomplete("tracer", "socket path still exists")
-        if monitor is not None:
-            _close("monitor", monitor.close, WORKER_CLOSE_TIMEOUT)
-            if monitor._worker_thread.is_alive():
-                _incomplete("monitor", "worker still running")
-        _close("event bus", bus.close)
-        _close("telemetry", telemetry.close, WORKER_CLOSE_TIMEOUT)
+                _note_incomplete("tracer", "socket path still exists")
+        _close_protocol()
+        _close_resource("event bus", bus.close)
+        _close_resource("telemetry", telemetry.close, WORKER_CLOSE_TIMEOUT)
         if telemetry._writer_thread.is_alive():
-            _incomplete("telemetry", "worker still running")
+            _note_incomplete("telemetry", "worker still running")
         for sig in registered_signals:
-            _close(f"handler for {sig.name}", loop.remove_signal_handler, sig)
+            _close_resource(f"handler for {sig.name}", loop.remove_signal_handler, sig)
+        if archive is not None and not telemetry._writer_thread.is_alive():
+            try:
+                if (closure_submitted and session_end_submitted and exit_code == 0
+                        and protocol_closed and sys.exc_info()[0] is None
+                        and not runtime_cleanup_failed and ebpf_health is not None):
+                    archive.publish(nonce, ebpf_health, telemetry.get_storage_health(), producer_evidence.snapshot())
+            finally:
+                archive.close()
 
 
 def main_wrap(argv: Optional[List[str]] = None) -> int:
@@ -1405,6 +1506,10 @@ def main_wrap(argv: Optional[List[str]] = None) -> int:
         help="OS tracer backend (default: auto). 'ebpf' uses experimental Linux kernel eBPF continuous monitoring.",
     )
 
+    parser.add_argument("--qualification-evidence", nargs=2, metavar=("DIRECTORY", "NONCE"),
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--qualification-capacity", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--qualification-fingerprint", help=argparse.SUPPRESS)
     args = parser.parse_args(wrap_args)
 
     if not server_cmd:
@@ -1438,6 +1543,9 @@ def main_wrap(argv: Optional[List[str]] = None) -> int:
             sandbox=args.sandbox,
             redact=args.redact,
             tracer=args.tracer,
+            qualification_evidence=tuple(args.qualification_evidence) if args.qualification_evidence else None,
+            qualification_capacity=args.qualification_capacity,
+            qualification_fingerprint=args.qualification_fingerprint,
         ))
     except KeyboardInterrupt:
         return 130

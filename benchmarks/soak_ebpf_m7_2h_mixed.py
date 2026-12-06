@@ -5,12 +5,15 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import hashlib
 import importlib.metadata
 import json
 import os
 import platform
+from pathlib import Path
+import secrets
 import signal
 import subprocess
 import sys
@@ -22,6 +25,17 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC_DIR = os.path.join(REPO_ROOT, "src")
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from mcp_behave.qualification_storage import source_hashes as storage_source_hashes
+
+from benchmarks._m7_storage_evidence import (
+    IDENTITY_FIELDS, AsyncLiveEvidence, EvidenceError, LiveEvidence, RpcLedger,
+    collect_events, copy_live_value, read_completion, require, snapshot_database,
+)
+
+RPC_PROGRESS_LIMIT = 3.0
 
 MCP_MIXED_SERVER = """
 import json, os, socket, subprocess, sys
@@ -96,6 +110,8 @@ class SoakConfig:
     require_collector_pid: bool = True
     proxy_cmd_builder: Callable[[str, str], list[str]] | None = None
     find_collector_pid_fn: Callable[[int], int | None] | None = None
+    storage_evidence_for_fixture: bool = False
+    preflight_fingerprint: str | None = None
 
 
 def _log(msg: str) -> None:
@@ -142,6 +158,11 @@ def _collect_provenance() -> dict[str, Any]:
     key_sources = [
         "benchmarks/soak_ebpf_m7_2h_mixed.py",
         "src/mcp_behave/wrap.py",
+        "src/mcp_behave/telemetry.py",
+        "src/mcp_behave/qualification_storage.py",
+        "src/mcp_behave/protocol.py",
+        "src/mcp_behave/manifest.py",
+        "benchmarks/_m7_storage_evidence.py",
         "src/mcp_behave/ebpf/wrap_monitor.py",
         "src/mcp_behave/ebpf/loader.py",
         "src/mcp_behave/ebpf/collector.c",
@@ -316,10 +337,11 @@ class _StderrCapture:
 class _McpRpcClient:
     """Async JSON-RPC client with explicit deadlines, EOF detection, and bounded stderr draining."""
 
-    def __init__(self, proc: asyncio.subprocess.Process, stderr_cap: _StderrCapture) -> None:
+    def __init__(self, proc: asyncio.subprocess.Process, stderr_cap: _StderrCapture, *, check_rpcs=False) -> None:
         self.proc = proc
         self.stderr_cap = stderr_cap
         self.pending: dict[int, tuple[asyncio.Future[tuple[dict[str, Any], float]], float]] = {}
+        self.observed_rpcs = RpcLedger() if check_rpcs else {}
         self.malformed_stdout_count: int = 0
         self.malformed_stdout_samples: deque[str] = deque(maxlen=20)
         self.connection_error: BaseException | None = None
@@ -412,11 +434,14 @@ class _McpRpcClient:
                     continue
 
                 rid = msg.get("id")
-                if isinstance(rid, int) and rid in self.pending:
+                if type(rid) is int and rid in self.pending:
                     fut, sent_t0 = self.pending.pop(rid)
                     if not fut.done():
                         lat_ms = (time.perf_counter() - sent_t0) * 1000.0
                         fut.set_result((msg, lat_ms))
+                elif isinstance(self.observed_rpcs, RpcLedger) and ("result" in msg or "error" in msg):
+                    self.malformed_stdout_count += 1
+                    self.malformed_stdout_samples.append("unexpected or repeated client RPC response ID")
         except asyncio.CancelledError:
             self._reject_all_pending(asyncio.CancelledError("Reader cancelled"))
             raise
@@ -445,7 +470,12 @@ class _McpRpcClient:
             payload = (json.dumps(req) + "\n").encode("utf-8")
             self.proc.stdin.write(payload)
             await asyncio.wait_for(self.proc.stdin.drain(), timeout=write_timeout_s)
-            return await asyncio.wait_for(fut, timeout=timeout_s)
+            result = await asyncio.wait_for(fut, timeout=timeout_s)
+            if isinstance(self.observed_rpcs, RpcLedger):
+                self.observed_rpcs.capture(rid, req, result[0])
+            else:
+                self.observed_rpcs[rid] = (req["method"], req.get("params", {}).get("name"))
+            return result
         except asyncio.TimeoutError as exc:
             raise TimeoutError(f"RPC id={rid} method={req.get('method')} timed out after {timeout_s}s") from exc
         except (BrokenPipeError, ConnectionResetError, OSError) as exc:
@@ -613,6 +643,17 @@ async def run_mixed_soak(config: SoakConfig) -> int:
     client: _McpRpcClient | None = None
     events: list[dict[str, Any]] = []
     malformed_jsonl = 0
+    total_events = 0
+    storage_required = config.proxy_cmd_builder is None or config.storage_evidence_for_fixture
+    approved_sources = storage_source_hashes() if storage_required else None
+    evidence = None
+    seal = None
+    snapshot = None
+    watcher = None
+    live = None
+    live_worker = None
+    expected_session = None
+    expected_identity = {}
     seen_event_count = 0
     initial_collector_pid: int | None = None
     collector_coverage_gap = False
@@ -638,10 +679,20 @@ async def run_mixed_soak(config: SoakConfig) -> int:
         except (NotImplementedError, RuntimeError):
             pass
 
-    with tempfile.TemporaryDirectory(prefix="mcpb_mixed_soak_") as td:
+    large_capacity = config.proxy_cmd_builder is None
+    result_parent = Path(config.json_out).absolute().parent
+    if large_capacity:
+        result_parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mcpb_mixed_soak_", dir=result_parent if large_capacity else None) as td:
         srv_path = os.path.join(td, "mixed_srv.py")
         state_dir = os.path.join(td, "state")
         os.makedirs(state_dir, exist_ok=True)
+        if storage_required:
+            parent = Path(config.json_out).absolute().parent
+            parent.mkdir(parents=True, exist_ok=True)
+            evidence = Path(tempfile.mkdtemp(prefix="m7-evidence.", dir=parent))
+            nonce = secrets.token_hex(32)
+            live = LiveEvidence(Path(state_dir) / "telemetry.db")
         with open(srv_path, "w", encoding="utf-8") as f:
             f.write(MCP_MIXED_SERVER)
 
@@ -658,6 +709,11 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 "--no-reverify",
                 "--state-dir",
                 state_dir,
+                "--qualification-capacity",
+                *(["--qualification-fingerprint", config.preflight_fingerprint] if config.preflight_fingerprint else []),
+                "--qualification-evidence",
+                str(evidence),
+                nonce,
                 "--server-id",
                 "m7-mixed-soak",
                 "--",
@@ -666,6 +722,8 @@ async def run_mixed_soak(config: SoakConfig) -> int:
             ]
 
         env = dict(os.environ, PYTHONPATH=SRC_DIR)
+        if config.storage_evidence_for_fixture:
+            env.update(MCPB_FIXTURE_EVIDENCE=str(evidence), MCPB_FIXTURE_NONCE=nonce)
         try:
             failure_stage = "startup"
             proc = await asyncio.create_subprocess_exec(
@@ -678,7 +736,7 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 start_new_session=(os.name == "posix"),
             )
             assert proc.stdin and proc.stdout and proc.stderr
-            client = _McpRpcClient(proc, stderr_cap)
+            client = _McpRpcClient(proc, stderr_cap, check_rpcs=storage_required)
             client.start()
 
             # 1. MCP initialize & tools/list with explicit init deadline
@@ -717,18 +775,19 @@ async def run_mixed_soak(config: SoakConfig) -> int:
             failure_stage = "collector_readiness"
             ready_deadline = time.monotonic() + config.collector_ready_timeout_s
             collector_ready = False
-            while time.monotonic() < ready_deadline:
-                if proc.returncode is not None:
-                    raise ConnectionError(f"Proxy exited during collector readiness check (rc={proc.returncode})")
-                evts, init_malformed_jsonl = _read_session_events(state_dir)
-                if init_malformed_jsonl > 0:
-                    raise RuntimeError(f"Malformed JSONL in session telemetry during startup ({init_malformed_jsonl} lines)")
-                if any(e.get("kind") == "blind_spot" for e in evts):
-                    raise RuntimeError("Blind spot event emitted during collector readiness")
+            startup_rows = []
+
+            if live is not None:
+                live_worker = AsyncLiveEvidence(live)
+
+            def startup_status(evts):
+                session, identity = expected_session, expected_identity
+                if any(e.get("kind") in ("blind_spot", "telemetry_drop") for e in evts):
+                    raise RuntimeError("Telemetry gap emitted during collector readiness")
                 os_tr = [e for e in evts if e.get("kind") == "os_tracing"]
                 if os_tr:
                     latest_tr = os_tr[-1].get("payload")
-                    if not isinstance(latest_tr, dict):
+                    if not isinstance(latest_tr, Mapping):
                         raise RuntimeError("Malformed os_tracing payload during startup")
                     st = latest_tr.get("status")
                     if st in ("disabled", "failed", "partial") or latest_tr.get("historical_coverage_degraded") is True:
@@ -739,6 +798,48 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                     active_ok = st == "active"
                 else:
                     active_ok = False
+                if active_ok and live is not None:
+                    starts = [e for e in evts if e.get("kind") == "session_start"]
+                    require(len(starts) == len(os_tr) == 1 and evts.index(starts[0]) < evts.index(os_tr[0]),
+                            "live readiness is not bound to a single session start")
+                    session = starts[0].get("session_id")
+                    require(isinstance(session, str) and session and
+                            all(e.get("session_id") == session for e in evts), "live startup session mismatch")
+                    require(latest_tr.get("backend") == "ebpf" and latest_tr.get("reason") == "ebpf_ready",
+                            "invalid live eBPF readiness")
+                    identity = {key: latest_tr.get(key) for key in IDENTITY_FIELDS}
+                    require(identity["generation_id"] == 1 and
+                            all(type(value) is int and value > 0 for value in identity.values()),
+                            "invalid live readiness target identity")
+                return active_ok, session, identity
+
+            active_ok = False
+
+            def inspect_startup(delta):
+                staged_rows = startup_rows + list(delta)
+                staged_status = startup_status(staged_rows)
+
+                def commit():
+                    nonlocal startup_rows, active_ok, expected_session, expected_identity
+                    startup_rows = staged_rows
+                    active_ok, expected_session, expected_identity = staged_status
+
+                return commit
+
+            while time.monotonic() < ready_deadline:
+                if proc.returncode is not None:
+                    raise ConnectionError(f"Proxy exited during collector readiness check (rc={proc.returncode})")
+                if live_worker is not None:
+                    delta = await live_worker.poll(inspect_startup)
+                    if delta is None:
+                        await asyncio.sleep(live_worker.next_poll_delay())
+                        continue
+                    evts = startup_rows
+                else:
+                    evts, init_malformed_jsonl = _read_session_events(state_dir)
+                    if init_malformed_jsonl > 0:
+                        raise RuntimeError(f"Malformed JSONL in session telemetry during startup ({init_malformed_jsonl} lines)")
+                    active_ok, expected_session, expected_identity = startup_status(evts)
                 cpid = find_collector(proc.pid)
                 if active_ok and (not config.require_collector_pid or cpid is not None):
                     initial_collector_pid = cpid
@@ -764,13 +865,29 @@ async def run_mixed_soak(config: SoakConfig) -> int:
             req_id = 10
             cycle = 0
             last_collector_pid = initial_collector_pid
+            last_progress = loop.time()
+            progress_timer: asyncio.TimerHandle | None = None
+            progress_expired = False
+            progress_error = "live SQLite evidence stopped progressing during RPC activity"
+
+            def expire_progress():
+                nonlocal progress_timer, progress_expired
+                assert progress_timer is not None and watcher is not None
+                deadline = progress_timer.when()
+                if loop.time() < deadline:
+                    progress_timer = loop.call_at(deadline, expire_progress)
+                    return
+                progress_expired = watcher.cancel()
 
             def _record_call_result(resp: dict[str, Any], lat_ms: float, tool_name: str) -> None:
-                nonlocal ok_calls, err_calls
+                nonlocal ok_calls, err_calls, progress_timer
                 win_lats.append(lat_ms)
                 err = _check_tool_call_response(resp, tool_name)
                 if err is None:
                     ok_calls += 1
+                    # Arm once per interval without an acknowledged batch, independently of poll delivery.
+                    if watcher is not None and not watcher.done() and progress_timer is None:
+                        progress_timer = loop.call_at(last_progress + RPC_PROGRESS_LIMIT, expire_progress)
                 else:
                     err_calls += 1
                     rpc_errors.append({"tool": tool_name, "error": err})
@@ -806,30 +923,85 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                         })
                         last_collector_pid = cpid
 
-                evts, _ = _read_session_events(state_dir)
-                if len(evts) > seen_event_count:
-                    for e in evts[seen_event_count:]:
-                        kind = e.get("kind")
-                        payload = e.get("payload") if isinstance(e.get("payload"), dict) else {}
-                        if kind == "blind_spot":
-                            collector_coverage_gap = True
-                            collector_events.append({
-                                "elapsed_s": round(time.monotonic() - t0, 3) if t0 else 0.0,
-                                "event": "blind_spot",
-                                "payload": payload,
-                            })
-                        elif kind == "os_tracing":
-                            st = payload.get("status")
-                            ls = payload.get("loss_status")
-                            if st not in (None, "active") or payload.get("historical_coverage_degraded") is True or ls not in (None, "known_zero"):
-                                collector_coverage_gap = True
-                                collector_events.append({
-                                    "elapsed_s": round(time.monotonic() - t0, 3) if t0 else 0.0,
-                                    "event": "os_tracing_degraded",
-                                    "payload": payload,
-                                })
-                    seen_event_count = len(evts)
+                if live is None:
+                    evts, _ = _read_session_events(state_dir)
+                    if len(evts) > seen_event_count:
+                        _inspect_health(evts[seen_event_count:])
+                        seen_event_count = len(evts)
                 return cpid
+
+            class LiveDegradation(EvidenceError):
+                def __init__(self, kind, diagnostic):
+                    super().__init__(f"live telemetry degradation: {kind}")
+                    self.diagnostic = diagnostic
+
+            def _inspect_health(records):
+                nonlocal collector_coverage_gap
+                diagnostics = []
+                for event in records:
+                    if live is not None:
+                        require(event.get("session_id") == expected_session, "unexpected live session identity")
+                    kind = event.get("kind")
+                    payload = event.get("payload") or {}
+                    unhealthy = kind in ("blind_spot", "telemetry_drop") or (
+                        kind == "os_tracing" and
+                        (payload.get("status") not in (None, "active")
+                         or payload.get("historical_coverage_degraded") is True
+                         or payload.get("loss_status") not in (None, "known_zero"))
+                    )
+                    if unhealthy:
+                        diagnostic = {
+                            "elapsed_s": round(time.monotonic() - t0, 3),
+                            "event": "os_tracing_degraded" if kind == "os_tracing" else kind,
+                            "payload": copy_live_value(payload),
+                        }
+                        if live is not None:
+                            raise LiveDegradation(kind, diagnostic)
+                        diagnostics.append(diagnostic)
+                if diagnostics:
+                    collector_coverage_gap = True
+                    collector_events.extend(diagnostics)
+
+            watch_stop = asyncio.Event()
+
+            def inspect_workload(records):
+                _inspect_health(records)
+
+                def commit():
+                    nonlocal last_progress, progress_timer
+                    now = loop.time()
+                    if progress_timer is not None and now >= progress_timer.when():
+                        raise EvidenceError(progress_error)
+                    if records:
+                        last_progress = now
+                        if progress_timer is not None:
+                            progress_timer.cancel()
+                            progress_timer = None
+
+                return commit
+
+            async def _watch():
+                try:
+                    while not watch_stop.is_set():
+                        await live_worker.poll(inspect_workload)
+                        try:
+                            await asyncio.wait_for(watch_stop.wait(), live_worker.next_poll_delay())
+                        except asyncio.TimeoutError:
+                            pass
+                except LiveDegradation as exc:
+                    # Preserve the rejection reason separately from accepted live state.
+                    collector_events.append(exc.diagnostic)
+                    raise
+                except asyncio.CancelledError:
+                    if progress_expired:
+                        raise EvidenceError(progress_error) from None
+                    raise
+                finally:
+                    if progress_timer is not None:
+                        progress_timer.cancel()
+
+            if live_worker is not None:
+                watcher = asyncio.create_task(_watch())
 
             while time.monotonic() - t0 < config.duration_s:
                 cycle += 1
@@ -876,6 +1048,8 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                     await asyncio.sleep(0.05)
 
                 cpid = _check_collector_health()
+                if watcher is not None and watcher.done():
+                    watcher.result()
 
                 now = time.monotonic()
                 if now >= next_sample:
@@ -907,6 +1081,12 @@ async def run_mixed_soak(config: SoakConfig) -> int:
 
             actual_elapsed_s = time.monotonic() - t0
             workload_finished_at = time.time()
+            if watcher is not None:
+                watch_stop.set()
+                await watcher
+                watcher = None
+                require(live_worker.unavailable_since is None, "live SQLite evidence unavailable at workload completion")
+                await live_worker.close()
 
             # 4. Graceful shutdown with explicit deadline
             failure_stage = "shutdown"
@@ -937,7 +1117,18 @@ async def run_mixed_soak(config: SoakConfig) -> int:
 
             # 5. Final telemetry reconciliation
             failure_stage = "telemetry_reconciliation"
-            events, malformed_jsonl = _read_session_events(state_dir)
+            if evidence is not None:
+                snapshot = snapshot_database(Path(state_dir), evidence, move=large_capacity)
+                seal = read_completion(evidence, nonce, expected_session, expected_identity,
+                                       expected_sources=approved_sources,
+                                       require_producers=config.proxy_cmd_builder is None)
+                require(seal.get("preflight_fingerprint") == config.preflight_fingerprint,
+                        "storage completion preflight fingerprint mismatch")
+                assert client is not None
+                events, total_events = collect_events(Path(state_dir), evidence, seal, client.observed_rpcs, snapshot)
+            else:
+                events, malformed_jsonl = _read_session_events(state_dir)
+                total_events = len(events)
             if malformed_jsonl > 0:
                 failure_reasons.append(f"Session JSONL contained {malformed_jsonl} malformed lines")
 
@@ -1028,6 +1219,15 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                         failure_reasons.append("Closure is not bound to a single started eBPF session")
                     if not has_clean_closure(final_tr, active_sid):
                         failure_reasons.append("Collector closure has invalid identity, evidence or counter conservation")
+                    if seal is not None:
+                        if (any(type(final_tr.get(key)) is not int or final_tr[key] != seal[key]
+                                for key in IDENTITY_FIELDS)
+                                or final_tr.get("native_artifacts") != seal.get("native_artifacts")):
+                            failure_reasons.append("Storage completion and native closure identity or provenance mismatch")
+                        ready_identity = events[ready[0]]["payload"] if len(ready) == 1 else {}
+                        if any(type(ready_identity.get(key)) is not int or ready_identity[key] != seal[key]
+                               for key in IDENTITY_FIELDS):
+                            failure_reasons.append("Persisted readiness and storage completion target identity mismatch")
                     ts = closure_evt.get("timestamp")
                     end_ts = end_evts[0].get("timestamp") if len(end_evts) == 1 else None
                     if not (type(ts) in (float, int) and type(end_ts) in (float, int)
@@ -1068,6 +1268,11 @@ async def run_mixed_soak(config: SoakConfig) -> int:
             if collector_coverage_gap:
                 failure_reasons.append("Collector coverage gap or disappearance detected during workload")
 
+            if large_capacity:
+                final_provenance = _collect_provenance()
+                require(all(final_provenance[key] == provenance[key] for key in
+                            ("git_commit", "git_tree", "git_dirty", "source_hashes", "native_artifacts")),
+                        "source or native artifact provenance changed after startup")
             if not failure_reasons:
                 failure_stage = None
                 exit_code = 0
@@ -1089,6 +1294,11 @@ async def run_mixed_soak(config: SoakConfig) -> int:
             failure_reasons.append(f"{failure_stage}: {exc!r}")
             exit_code = 1
         finally:
+            if live_worker is not None:
+                live_worker.stop()
+            if watcher is not None:
+                watch_stop.set()
+                cancelled_watcher = watcher.cancel()
             for sig in registered_sigs:
                 try:
                     loop.remove_signal_handler(sig)
@@ -1100,9 +1310,35 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 await _terminate_proc(proc)
             except BaseException:
                 pass
-            if not events:
+            if watcher is not None:
+                try:
+                    await watcher
+                except asyncio.CancelledError:
+                    if not cancelled_watcher:
+                        failure_reasons.append("Live storage evidence: watcher was cancelled")
+                except Exception as exc:
+                    failure_reasons.append(f"Live storage evidence: {exc}")
+            if live_worker is not None:
+                try:
+                    await live_worker.close()
+                except (Exception, asyncio.CancelledError) as exc:
+                    failure_reasons.append(f"Live storage evidence cleanup failed: {exc}")
+                    if failure_stage is None:
+                        failure_stage = "live_evidence_cleanup"
+                    exit_code = exit_code or 1
+            if evidence is not None:
+                if snapshot is None and not (evidence / "telemetry.db").exists() and Path(state_dir, "telemetry.db").exists():
+                    try:
+                        # A blocked reader still owns its descriptor. Preserve diagnostic
+                        # bytes without relocating the database underneath that worker.
+                        safe_to_move = live_worker is None or live_worker.worker_stopped
+                        snapshot = snapshot_database(Path(state_dir), evidence, move=large_capacity and safe_to_move)
+                    except (EvidenceError, OSError) as exc:
+                        failure_reasons.append(f"Could not preserve SQLite evidence: {exc}")
+            elif not events:
                 try:
                     events, malformed_jsonl = _read_session_events(state_dir)
+                    total_events = len(events)
                 except Exception:
                     pass
 
@@ -1114,6 +1350,7 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 "qualification_passed": qualification_passed,
                 "failure_stage": failure_stage,
                 "failure_reasons": failure_reasons,
+                "preflight_fingerprint": config.preflight_fingerprint,
                 "provenance": provenance,
                 "environment": provenance["environment"],
                 "requested_duration_s": config.duration_s,
@@ -1121,7 +1358,14 @@ async def run_mixed_soak(config: SoakConfig) -> int:
                 "actual_elapsed_s": round(actual_elapsed_s, 3),
                 "ok_calls": ok_calls,
                 "err_calls": err_calls,
-                "total_events": len(events),
+                "total_events": total_events,
+                "storage_evidence": {
+                    "path": str(evidence), "completion": seal, "sqlite_snapshot": snapshot,
+                    "live_rows": live.rows, "live_queries": live.queries, "live_busy_polls": live.busy_polls,
+                    "live_deadline_misses": live_worker.deadline_misses if live_worker is not None else 0,
+                    "live_recoveries": live_worker.recoveries if live_worker is not None else 0,
+                    "live_worker_stopped": live_worker is None or live_worker.worker_stopped,
+                } if evidence is not None else None,
                 "os_tracing_final": os_tr[-1]["payload"] if os_tr else None,
                 "session_end": end_evts[-1]["payload"] if end_evts else None,
                 "diagnostics": {
@@ -1156,8 +1400,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rpc-timeout", type=float, default=10.0)
     p.add_argument("--shutdown-timeout", type=float, default=10.0)
     p.add_argument("--collector-ready-timeout", type=float, default=10.0)
+    p.add_argument("--preflight-fingerprint", help="SHA-256 of the approved administrator preflight snapshot")
     a = p.parse_args(argv)
     cfg = SoakConfig(
+        preflight_fingerprint=a.preflight_fingerprint,
         duration_s=a.duration,
         sample_interval_s=a.sample_interval,
         json_out=a.json_out,
