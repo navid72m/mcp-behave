@@ -11,6 +11,7 @@ Open-source runtime security auditing and monitoring for MCP servers. Detect une
 [![Version: 0.8.0](https://img.shields.io/badge/version-0.8.0-blue.svg)](https://pypi.org/project/mcp-behave/0.8.0/)
 [![CI](https://github.com/navid72m/mcp-behave/actions/workflows/ci.yml/badge.svg)](https://github.com/navid72m/mcp-behave/actions/workflows/ci.yml)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17655/badge)](https://www.bestpractices.dev/projects/17655)
+[![MCP Behave — listed on Serverdex](https://serverdex.io/brand/badge.svg)](https://serverdex.io/server/io-github-navid72m-mcp-behave?utm_source=badge)
 [![PyPI](https://img.shields.io/pypi/v/mcp-behave.svg)](https://pypi.org/project/mcp-behave/)
 [![npm](https://img.shields.io/npm/v/mcp-behave.svg)](https://www.npmjs.com/package/mcp-behave)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
