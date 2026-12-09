@@ -145,6 +145,24 @@ For behavioral regression gating in CI, commit a reviewed `mcp-behave.lock` file
 
 Other MCP clients can use `mcp-behave wrap` and `mcp-behave serve` via standard stdio configuration. See [Setup guide](docs/setup.md) for exact file paths and constraints.
 
+## Agent Skill
+
+Teach your coding agent how to audit MCP servers, enable runtime monitoring, investigate retained telemetry and explain behavioral changes with mcp-behave.
+
+```bash
+npx skills add navid72m/mcp-behave --skill mcp-behave
+```
+
+Works with compatible Agent Skills clients such as Antigravity, Codex, and Claude Code. The installer lets you choose your client. The skill targets mcp-behave v0.8.0 and guides the agent through version checks, permission-aware setup and conservative reporting. Installing the skill does not itself launch or audit MCP servers.
+
+Try asking:
+
+- "Use mcp-behave to review my MCP configuration without launching any servers."
+- "Help me monitor my Playwright MCP server. Preview changes first."
+- "Investigate the latest monitored session and explain its coverage gaps."
+
+[Read the skill](skills/mcp-behave/SKILL.md) · [skills.sh](https://skills.sh)
+
 ## Architecture
 
 ```text
