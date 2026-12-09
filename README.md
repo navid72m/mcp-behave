@@ -14,6 +14,7 @@
     <a href="https://pepy.tech/projects/mcp-behave"><img src="https://img.shields.io/pepy/dt/mcp-behave?label=PyPI%20downloads" alt="PyPI total downloads" /></a>
     <a href="https://www.npmjs.com/package/mcp-behave"><img src="https://img.shields.io/npm/dw/mcp-behave?label=npm%20downloads" alt="npm weekly downloads" /></a>
     <a href="https://www.bestpractices.dev/projects/17655"><img src="https://www.bestpractices.dev/projects/17655/badge" alt="OpenSSF Best Practices" /></a>
+    <a href="https://glama.ai/mcp/servers/navid72m/mcp-behave"><img src="https://glama.ai/mcp/servers/navid72m/mcp-behave/badges/score.svg" alt="Glama MCP server" /></a>
   </p>
 
   <p>
