@@ -1,505 +1,72 @@
-<!DOCTYPE html>
-<html lang="en" class="scroll-smooth">
+<!doctype html>
+<html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Community Feedback & Survey — mcp-behave</title>
-  <meta name="description" content="Share your feedback, use cases, and feature requests for mcp-behave runtime behavioral auditor.">
-  <link rel="icon" type="image/png" href="favicon.png">
-  <link rel="apple-touch-icon" href="logo.png">
-
-  <!-- Tailwind CSS CDN & Lucide Icons -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-  <script src="https://unpkg.com/lucide@latest"></script>
-
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Inter', 'sans-serif'],
-            mono: ['"Fira Code"', 'monospace'],
-          },
-          colors: {
-            brand: {
-              400: '#22d3ee',
-              500: '#06b6d4',
-              600: '#0891b2',
-            },
-            accent: {
-              400: '#34d399',
-              500: '#10b981',
-              600: '#059669',
-            },
-            dark: {
-              950: '#06090e',
-              900: '#090d16',
-              850: '#0f172a',
-              800: '#131b2e',
-              700: '#1e293b',
-              600: '#334155'
-            }
-          }
-        }
-      }
-    }
-  </script>
-
-  <style>
-    body {
-      background-color: #090d16;
-      color: #f3f4f6;
-    }
-    .grid-pattern {
-      background-size: 40px 40px;
-      background-image: linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-                        linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
-    }
-    .text-gradient {
-      background: linear-gradient(135deg, #ffffff 0%, #a5f3fc 50%, #34d399 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Community feedback and survey — mcp-behave</title>
+<meta name="description" content="Share feedback about MCP server auditing, native tracing and integration workflows with the mcp-behave project.">
+<link rel="canonical" href="https://www.navidmirnouri.com/mcp-behave/survey.html">
+<meta property="og:title" content="mcp-behave community survey">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://www.navidmirnouri.com/mcp-behave/survey.html">
+<meta property="og:image" content="https://www.navidmirnouri.com/mcp-behave/ui/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="ui/site.css">
+<link rel="icon" href="ui/mark.svg">
+<script defer src="ui/survey.js"></script>
 </head>
-<body class="selection:bg-cyan-500 selection:text-black min-h-screen flex flex-col">
+<body>
+<header><div class="wrap bar"><a class="brand" href="./"><img src="ui/mark.svg" alt="" width="35" height="35">mcp-behave</a><a href="./#docs">← Documentation</a></div></header>
+<main class="wrap block survey">
+<div class="tag">Community survey</div>
+<h1>Share feedback.</h1>
+<p>Tell us about your experience with mcp-behave. Omit secrets, private paths and logs. Use <a href="https://github.com/navid72m/mcp-behave/blob/main/SECURITY.md">private vulnerability reporting</a> for security issues.</p>
+<form id="survey-form">
+<fieldset><legend>Your role (required)</legend>
+<label><input type="radio" name="role" value="Security Auditor / Pen Tester" required>Security Auditor / Pen Tester</label>
+<label><input type="radio" name="role" value="MCP Server Author / Maintainer">MCP Server Author / Maintainer</label>
+<label><input type="radio" name="role" value="AI Agent / Client Developer">AI Agent / Client Developer</label>
+<label><input type="radio" name="role" value="Enterprise / DevSecOps Engineer">Enterprise / DevSecOps Engineer</label>
+<label><input type="radio" name="role" value="Academic / Security Researcher">Academic / Security Researcher</label>
+<label><input type="radio" name="role" value="Other">Other</label>
+</fieldset>
+<fieldset><legend>Environments you’ve used</legend>
+<label><input type="checkbox" name="tracers" value="Linux strace (--tracer strace)">Linux strace (--tracer strace)</label>
+<label><input type="checkbox" name="tracers" value="macOS DYLD interposition (--tracer dylib)">macOS DYLD interposition (--tracer dylib)</label>
+<label><input type="checkbox" name="tracers" value="Linux LD_PRELOAD interposition">Linux LD_PRELOAD interposition</label>
+<label><input type="checkbox" name="tracers" value="Experimental Linux eBPF (--tracer ebpf)">Experimental Linux eBPF (--tracer ebpf)</label>
+<label><input type="checkbox" name="tracers" value="Docker container">Docker container</label>
+<label><input type="checkbox" name="tracers" value="Windows / WSL2">Windows / WSL2</label>
+</fieldset>
+<fieldset><legend>Overall experience (required)</legend>
+<label><input type="radio" name="rating" value="5 - Excellent" required>5 - Excellent</label>
+<label><input type="radio" name="rating" value="4 - Great">4 - Great</label>
+<label><input type="radio" name="rating" value="3 - Good">3 - Good</label>
+<label><input type="radio" name="rating" value="2 - Fair">2 - Fair</label>
+<label><input type="radio" name="rating" value="1 - Poor">1 - Poor</label>
+</fieldset>
+<fieldset><legend>What should we prioritize?</legend>
+<label><input type="checkbox" name="features" value="Production eBPF backend with automated kernel loading">Production eBPF backend with automated kernel loading</label>
+<label><input type="checkbox" name="features" value="More GitHub Action regression gate options">More GitHub Action regression gate options</label>
+<label><input type="checkbox" name="features" value="Custom policy YAML rules (CIDR egress & path deny rules)">Custom policy YAML rules (CIDR egress & path deny rules)</label>
+<label><input type="checkbox" name="features" value="Interactive HTML reports with syscall visual timelines">Interactive HTML reports with syscall visual timelines</label>
+<label><input type="checkbox" name="features" value="Native Windows syscall tracing">Native Windows syscall tracing</label>
+<label><input type="checkbox" name="features" value="Multi-turn autonomous adversarial fuzzing">Multi-turn autonomous adversarial fuzzing</label>
+</fieldset>
 
-  <!-- Background Gradients -->
-  <div class="fixed inset-0 grid-pattern pointer-events-none -z-10"></div>
-  <div class="fixed -top-40 left-1/2 -translate-x-1/2 w-[800px] h-[450px] bg-gradient-to-tr from-cyan-600/20 via-emerald-600/15 to-transparent blur-[120px] pointer-events-none -z-10 rounded-full"></div>
-
-  <!-- Header -->
-  <header class="sticky top-0 z-50 backdrop-blur-md bg-dark-900/80 border-b border-white/10">
-    <div class="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-      <a href="index.html" class="flex items-center gap-3 group">
-        <img src="logo.png" alt="mcp-behave logo" class="w-9 h-9 rounded-xl shadow-lg shadow-cyan-500/20 object-cover border border-white/10 group-hover:scale-105 transition shrink-0">
-        <div class="flex items-center gap-2">
-          <span class="font-bold text-lg tracking-tight text-white leading-none">mcp-behave</span>
-          <span class="text-xs px-2 py-0.5 rounded-full font-mono bg-cyan-950 text-cyan-400 border border-cyan-800 leading-none">v0.4.4</span>
-        </div>
-      </a>
-
-      <div class="flex items-center gap-4 text-sm">
-        <a href="index.html" class="text-gray-300 hover:text-cyan-400 transition flex items-center gap-1.5">
-          <i data-lucide="arrow-left" class="w-4 h-4"></i> Back to Docs
-        </a>
-        <a href="https://github.com/navid72m/mcp-behave" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-sm font-semibold text-white transition">
-          <i data-lucide="github" class="w-4 h-4"></i>
-          <span>GitHub</span>
-        </a>
-      </div>
-    </div>
-  </header>
-
-  <!-- Main Survey Container -->
-  <main class="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-12">
-    <!-- Hero / Intro -->
-    <div class="text-center mb-10">
-      <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-cyan-950/60 border border-cyan-500/30 text-xs text-cyan-300 font-medium mb-4">
-        <i data-lucide="message-square-heart" class="w-3.5 h-3.5 text-cyan-400"></i>
-        <span>2-Minute Community Survey</span>
-      </div>
-      <h1 class="text-3xl sm:text-4xl font-extrabold tracking-tight text-white mb-3 text-gradient">
-        Help Shape the Future of mcp-behave
-      </h1>
-      <p class="text-gray-400 text-sm sm:text-base max-w-xl mx-auto leading-relaxed">
-        Whether you are building MCP servers, testing AI agent safety, or hardening enterprise pipelines, your feedback directly steers our detection capabilities and roadmap.
-      </p>
-    </div>
-
-    <!-- Survey Form Card -->
-    <div class="bg-dark-850/80 border border-white/10 rounded-2xl p-6 sm:p-8 backdrop-blur-xl shadow-2xl relative">
-      <form id="survey-form" class="space-y-8">
-        
-        <!-- 1. Primary Role -->
-        <div>
-          <label class="block text-sm font-semibold text-white mb-2">
-            1. What is your primary role or use case? <span class="text-cyan-400">*</span>
-          </label>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="radio" name="role" value="Security Auditor / Pen Tester" class="accent-cyan-400 text-cyan-500" required>
-              <span class="text-xs sm:text-sm text-gray-200">Security Auditor / Pen Tester</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="radio" name="role" value="MCP Server Author / Maintainer" class="accent-cyan-400 text-cyan-500">
-              <span class="text-xs sm:text-sm text-gray-200">MCP Server Author / Maintainer</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="radio" name="role" value="AI Agent / Client Developer" class="accent-cyan-400 text-cyan-500">
-              <span class="text-xs sm:text-sm text-gray-200">AI Agent Developer (Claude, Cursor, etc.)</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="radio" name="role" value="Enterprise / DevSecOps Engineer" class="accent-cyan-400 text-cyan-500">
-              <span class="text-xs sm:text-sm text-gray-200">Enterprise Platform / DevSecOps</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="radio" name="role" value="Academic / Security Researcher" class="accent-cyan-400 text-cyan-500">
-              <span class="text-xs sm:text-sm text-gray-200">Academic / Security Researcher</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="radio" name="role" value="Other" class="accent-cyan-400 text-cyan-500">
-              <span class="text-xs sm:text-sm text-gray-200">Other Enthusiast / Contributor</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- 2. Tracers & Platforms -->
-        <div>
-          <label class="block text-sm font-semibold text-white mb-2">
-            2. Which tracer backend(s) and environments do you use? <span class="text-gray-400 text-xs font-normal">(Select all that apply)</span>
-          </label>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="tracers" value="Linux strace (--tracer strace)" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200 font-mono">Linux strace</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="tracers" value="macOS DYLD interposition (--tracer libc)" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200 font-mono">macOS DYLD</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="tracers" value="Linux LD_PRELOAD interposition" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200 font-mono">Linux LD_PRELOAD</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="tracers" value="Experimental Linux eBPF (--tracer ebpf)" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200 font-mono">Linux eBPF kernel</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="tracers" value="Docker container" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200 font-mono">Docker container</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="tracers" value="Windows / WSL2" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200 font-mono">Windows / WSL2</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- 3. Overall Experience Rating -->
-        <div>
-          <label class="block text-sm font-semibold text-white mb-2">
-            3. Overall rating of mcp-behave <span class="text-cyan-400">*</span>
-          </label>
-          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
-            <label class="p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer flex flex-col items-center gap-1 transition">
-              <input type="radio" name="rating" value="5 - Excellent" class="accent-cyan-400" required>
-              <span class="text-base">⭐⭐⭐⭐⭐</span>
-              <span class="text-xs text-cyan-300 font-medium">5 - Excellent</span>
-            </label>
-            <label class="p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer flex flex-col items-center gap-1 transition">
-              <input type="radio" name="rating" value="4 - Great" class="accent-cyan-400">
-              <span class="text-base">⭐⭐⭐⭐</span>
-              <span class="text-xs text-gray-300 font-medium">4 - Great</span>
-            </label>
-            <label class="p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer flex flex-col items-center gap-1 transition">
-              <input type="radio" name="rating" value="3 - Good" class="accent-cyan-400">
-              <span class="text-base">⭐⭐⭐</span>
-              <span class="text-xs text-gray-400 font-medium">3 - Good</span>
-            </label>
-            <label class="p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer flex flex-col items-center gap-1 transition">
-              <input type="radio" name="rating" value="2 - Fair" class="accent-cyan-400">
-              <span class="text-base">⭐⭐</span>
-              <span class="text-xs text-gray-400 font-medium">2 - Fair</span>
-            </label>
-            <label class="p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer flex flex-col items-center gap-1 transition col-span-2 sm:col-span-1">
-              <input type="radio" name="rating" value="1 - Poor" class="accent-cyan-400">
-              <span class="text-base">⭐</span>
-              <span class="text-xs text-red-400 font-medium">1 - Poor</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- 4. Feature Wishlist -->
-        <div>
-          <label class="block text-sm font-semibold text-white mb-2">
-            4. Which roadmap features would be most valuable to you? <span class="text-gray-400 text-xs font-normal">(Select up to 3)</span>
-          </label>
-          <div class="space-y-2">
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="features" value="Production eBPF backend with automated kernel loading" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200">Production Linux eBPF backend (kernel-level raw syscall observation)</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="features" value="Automated GitHub Action for CI/CD security PR gates" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200">GitHub Action for automated CI/CD security PR gates & blocking regressions</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="features" value="Custom policy YAML rules (CIDR egress & path deny rules)" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200">Custom policy rules (`policy.yaml` with CIDR egress allowlists & sensitive path restrictions)</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="features" value="Interactive HTML reports with syscall visual timelines" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200">Interactive standalone HTML report generator with visual execution timeline</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="features" value="Native Windows syscall tracing" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200">Native Windows syscall tracing (ETW / Windows filtering platform)</span>
-            </label>
-            <label class="flex items-center gap-3 p-3 rounded-xl bg-dark-800 border border-white/5 hover:border-cyan-500/40 cursor-pointer transition">
-              <input type="checkbox" name="features" value="Multi-turn autonomous adversarial fuzzing" class="accent-cyan-400 rounded">
-              <span class="text-xs sm:text-sm text-gray-200">Multi-turn stateful adversarial fuzzing (hypothesis testing & payload mutation)</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- 5. What worked well or caused friction? -->
-        <div>
-          <label class="block text-sm font-semibold text-white mb-2">
-            5. What worked well? What was confusing or frustrating?
-          </label>
-          <textarea id="feedback-experience" rows="3" class="w-full bg-dark-800 border border-white/10 rounded-xl p-3 text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400" placeholder="e.g., Installation was quick, but I wanted clearer guidance on interpreting the score penalty for unconstrained repo_path..."></textarea>
-        </div>
-
-        <!-- 6. False Positives / Bugs -->
-        <div>
-          <label class="block text-sm font-semibold text-white mb-2">
-            6. Have you encountered any false positives or bugs?
-          </label>
-          <textarea id="feedback-bugs" rows="2" class="w-full bg-dark-800 border border-white/10 rounded-xl p-3 text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400" placeholder="Optional: tool name, server command, and unexpected output or error..."></textarea>
-        </div>
-
-        <!-- 7. Optional Contact Email -->
-        <div>
-          <label class="block text-sm font-semibold text-white mb-2">
-            7. Your Contact Email <span class="text-gray-400 text-xs font-normal">(Optional, if you would like a private reply)</span>
-          </label>
-          <input type="email" id="feedback-contact-email" class="w-full bg-dark-800 border border-white/10 rounded-xl p-3 text-sm text-gray-200 placeholder-gray-500 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400" placeholder="you@example.com">
-        </div>
-
-        <!-- Success Alert Container -->
-        <div id="status-container" class="hidden p-4 rounded-xl border"></div>
-
-        <!-- Submission Buttons -->
-        <div class="pt-4 border-t border-white/10 flex flex-col sm:flex-row items-center gap-3">
-          <button type="button" id="btn-private-email" class="w-full sm:w-auto flex-1 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-dark-950 font-bold text-sm shadow-lg shadow-emerald-500/20 hover:scale-[1.01] active:scale-[0.99] transition cursor-pointer">
-            <i data-lucide="mail" class="w-4 h-4"></i>
-            <span id="btn-email-text">Send Privately via Email</span>
-          </button>
-
-          <button type="button" id="btn-github-issue" class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-dark-800 hover:bg-dark-750 border border-white/15 text-white font-semibold text-sm transition cursor-pointer">
-            <i data-lucide="github" class="w-4 h-4"></i>
-            <span>Public GitHub Issue</span>
-          </button>
-
-          <button type="button" id="btn-copy-markdown" class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 hover:text-white font-medium text-sm transition cursor-pointer">
-            <i data-lucide="copy" class="w-4 h-4" id="copy-icon"></i>
-            <span id="copy-text">Copy</span>
-          </button>
-        </div>
-
-        <!-- Privacy & Note -->
-        <div class="space-y-1 text-center">
-          <p class="text-xs text-gray-400">
-            🔒 <strong>Private by default:</strong> "Send Privately" delivers your responses straight to the maintainer's inbox (<span class="text-cyan-400 font-mono">navid72m@gmail.com</span>) without public listing.
-          </p>
-          <p class="text-xs text-gray-500">
-            Prefer your own mail client? <a href="#" id="link-direct-mailto" class="text-cyan-400 underline hover:text-cyan-300">Open in Email App</a>.
-          </p>
-        </div>
-      </form>
-    </div>
-  </main>
-
-  <!-- Footer -->
-  <footer class="border-t border-white/10 bg-dark-900/60 py-6 text-center text-xs text-gray-500">
-    <div class="max-w-4xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
-      <div>
-        <span>mcp-behave is open source under MIT License.</span>
-      </div>
-      <div class="flex items-center gap-6">
-        <a href="https://pypi.org/project/mcp-behave/" target="_blank" class="hover:text-cyan-400 transition">PyPI</a>
-        <a href="https://www.npmjs.com/package/mcp-behave" target="_blank" class="hover:text-cyan-400 transition">npm</a>
-        <a href="https://toolindex.net/?ref=listed" target="_blank" rel="nofollow noopener" class="hover:text-cyan-400 transition">Listed on Tool Index</a>
-        <a href="https://github.com/navid72m/mcp-behave" target="_blank" class="hover:text-cyan-400 transition">GitHub</a>
-        <a href="index.html" class="hover:text-cyan-400 transition">Docs</a>
-      </div>
-    </div>
-  </footer>
-
-  <script>
-    lucide.createIcons();
-
-    function getSurveyData() {
-      const form = document.getElementById('survey-form');
-      const role = form.querySelector('input[name="role"]:checked')?.value || 'Not specified';
-      
-      const tracers = Array.from(form.querySelectorAll('input[name="tracers"]:checked'))
-        .map(el => el.value);
-
-      const rating = form.querySelector('input[name="rating"]:checked')?.value || 'Not specified';
-
-      const features = Array.from(form.querySelectorAll('input[name="features"]:checked'))
-        .map(el => el.value);
-
-      const experience = document.getElementById('feedback-experience').value.trim() || 'No comments provided';
-      const bugs = document.getElementById('feedback-bugs').value.trim() || 'None reported';
-      const contactEmail = document.getElementById('feedback-contact-email').value.trim() || 'Anonymous';
-
-      return { role, tracers, rating, features, experience, bugs, contactEmail };
-    }
-
-    function buildMarkdownPayload() {
-      const data = getSurveyData();
-      const tracersStr = data.tracers.length > 0 ? data.tracers.map(t => `- [x] ${t}`).join('\n') : '_None selected_';
-      const featuresStr = data.features.length > 0 ? data.features.map(f => `- [x] ${f}`).join('\n') : '_None selected_';
-
-      return `### User Feedback & Experience Survey
-
-#### 1. Primary Role
-${data.role}
-
-#### 2. Runtime Tracers & Environments
-${tracersStr}
-
-#### 3. Overall Rating
-${data.rating}
-
-#### 4. Priority Roadmap Features
-${featuresStr}
-
-#### 5. Experience & Usability
-${data.experience}
-
-#### 6. False Positives & Quirks
-${data.bugs}
-
-#### 7. Contact Email
-${data.contactEmail}
-`;
-    }
-
-    // 1. Private Email Submission (FormSubmit AJAX + Fallback)
-    document.getElementById('btn-private-email').addEventListener('click', async () => {
-      const form = document.getElementById('survey-form');
-      const role = form.querySelector('input[name="role"]:checked')?.value;
-      const rating = form.querySelector('input[name="rating"]:checked')?.value;
-
-      if (!role) {
-        alert('Please select your primary role in question 1.');
-        return;
-      }
-      if (!rating) {
-        alert('Please select an overall rating in question 3.');
-        return;
-      }
-
-      const data = getSurveyData();
-      const statusContainer = document.getElementById('status-container');
-      const btn = document.getElementById('btn-private-email');
-      const btnText = document.getElementById('btn-email-text');
-
-      btn.disabled = true;
-      btnText.innerText = 'Sending privately...';
-
-      try {
-        const response = await fetch('https://formsubmit.co/ajax/navid72m@gmail.com', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json'
-          },
-          body: JSON.stringify({
-            _subject: `[mcp-behave] Private Survey: ${data.role} (${data.rating.split(' ')[0]})`,
-            _template: 'table',
-            Role: data.role,
-            Rating: data.rating,
-            Tracers_Used: data.tracers.join(', ') || 'None',
-            Priority_Features: data.features.join(', ') || 'None',
-            Experience_Feedback: data.experience,
-            Reported_Bugs_False_Positives: data.bugs,
-            Respondent_Email: data.contactEmail
-          })
-        });
-
-        if (response.ok) {
-          statusContainer.className = 'p-4 rounded-xl border border-emerald-500/40 bg-emerald-950/40 text-emerald-300 text-sm flex items-start gap-3';
-          statusContainer.innerHTML = `
-            <i data-lucide="check-circle" class="w-5 h-5 text-emerald-400 shrink-0 mt-0.5"></i>
-            <div>
-              <p class="font-semibold text-white">Thank you! Your feedback has been sent privately.</p>
-              <p class="text-xs text-emerald-300/80 mt-1">Delivered directly to the maintainer (<span class="font-mono">navid72m@gmail.com</span>). No public issue was created.</p>
-            </div>
-          `;
-          lucide.createIcons();
-          btnText.innerText = 'Sent Successfully!';
-          setTimeout(() => {
-            btnText.innerText = 'Send Another';
-            btn.disabled = false;
-          }, 3000);
-        } else {
-          throw new Error('Endpoint returned error');
-        }
-      } catch (err) {
-        // Fallback: trigger mailto so feedback is never lost
-        const subject = encodeURIComponent(`[mcp-behave Feedback] ${data.role}`);
-        const body = encodeURIComponent(buildMarkdownPayload());
-        window.location.href = `mailto:navid72m@gmail.com?subject=${subject}&body=${body}`;
-
-        statusContainer.className = 'p-4 rounded-xl border border-cyan-500/40 bg-cyan-950/40 text-cyan-300 text-sm flex items-start gap-3';
-        statusContainer.innerHTML = `
-          <i data-lucide="mail" class="w-5 h-5 text-cyan-400 shrink-0 mt-0.5"></i>
-          <div>
-            <p class="font-semibold text-white">Opening email client...</p>
-            <p class="text-xs text-cyan-300/80 mt-1">If your email client didn't open automatically, you can copy the markdown or email <span class="font-mono text-white">navid72m@gmail.com</span>.</p>
-          </div>
-        `;
-        lucide.createIcons();
-        btnText.innerText = 'Send Privately via Email';
-        btn.disabled = false;
-      }
-    });
-
-    // 2. Direct Mailto link
-    document.getElementById('link-direct-mailto').addEventListener('click', (e) => {
-      e.preventDefault();
-      const data = getSurveyData();
-      const subject = encodeURIComponent(`[mcp-behave Private Feedback] ${data.role || 'User'}`);
-      const body = encodeURIComponent(buildMarkdownPayload());
-      window.location.href = `mailto:navid72m@gmail.com?subject=${subject}&body=${body}`;
-    });
-
-    // 3. Public GitHub Issue
-    document.getElementById('btn-github-issue').addEventListener('click', () => {
-      const form = document.getElementById('survey-form');
-      const role = form.querySelector('input[name="role"]:checked')?.value;
-      const rating = form.querySelector('input[name="rating"]:checked')?.value;
-
-      if (!role) {
-        alert('Please select your primary role in question 1.');
-        return;
-      }
-      if (!rating) {
-        alert('Please select an overall rating in question 3.');
-        return;
-      }
-
-      const bodyText = buildMarkdownPayload();
-      const issueTitle = `[Feedback]: ${role} (${rating.split(' ')[0]})`;
-      const url = `https://github.com/navid72m/mcp-behave/issues/new?title=${encodeURIComponent(issueTitle)}&body=${encodeURIComponent(bodyText)}&labels=feedback,community-survey`;
-      window.open(url, '_blank');
-    });
-
-    // 4. Copy Markdown
-    document.getElementById('btn-copy-markdown').addEventListener('click', async () => {
-      const markdown = buildMarkdownPayload();
-      try {
-        await navigator.clipboard.writeText(markdown);
-        const textSpan = document.getElementById('copy-text');
-        const originalText = textSpan.innerText;
-        textSpan.innerText = 'Copied!';
-        setTimeout(() => {
-          textSpan.innerText = originalText;
-        }, 2000);
-      } catch (err) {
-        alert('Failed to copy. Please manually copy response.');
-      }
-    });
-  </script>
-</body>
-</html>
+<label>What worked well or slowed you down?<textarea id="feedback-experience" rows="4"></textarea></label>
+<label>Bugs or false positives<textarea id="feedback-bugs" rows="4"></textarea></label>
+<label>Optional reply email for private feedback<input type="email" id="feedback-contact-email" autocomplete="email"></label>
+<p class="note">Send by email uses FormSubmit to forward your responses to the maintainer. GitHub opens a public issue draft. The draft and Markdown copy omit the reply email field.</p>
+<div class="actions">
+<button class="btn" type="submit">Send by email</button>
+<button class="btn ghost" type="button" id="issue">Draft on GitHub ↗</button>
+<button class="btn ghost" type="button" id="copy">Copy Markdown</button>
+</div>
+<div role="status" id="status-container"></div>
+<a id="mail" href="mailto:navid72m@gmail.com">Open in email app ↗</a>
+<noscript>Use your email app to share feedback. Form controls require JavaScript.</noscript>
+</form>
+</main>
+<footer><div class="wrap bar"><a href="./">Overview</a><a href="https://github.com/navid72m/mcp-behave">GitHub</a><a href="https://toolindex.net/?ref=listed">Tool Index listing</a></div></footer>
+</body></html>

@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://www.navidmirnouri.com/mcp-behave/sitemap.xml
