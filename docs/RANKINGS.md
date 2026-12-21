@@ -1,6 +1,6 @@
 # External Rankings & Evaluations
 
-Snapshot retrieved: `2026-12-16T08:14:26Z` (unchanged weekly checks do not rewrite identical snapshots).
+Snapshot retrieved: `2026-12-21T13:48:20Z` (unchanged weekly checks do not rewrite identical snapshots).
 
 This document tracks third-party evaluations, directory rankings, and automated test scores for `mcp-behave`. Data is collected weekly by `.github/workflows/rankings.yml` and stored in [data/rankings.json](../data/rankings.json) and [data/ranking-history.jsonl](../data/ranking-history.jsonl).
 
@@ -16,10 +16,10 @@ For rankings that do not have official ranking badge endpoints, local SVG badges
 
 | Source | Method | Score / Metric | Rank & Population | Percentile | Methodology & Window | Evaluated Version | Evaluation Date | Snapshot Retrieved (UTC) | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [ProtocolProbe](https://protocolprobe.com/mcp/servers/io.github.navid72m/mcp-behave) | `official_api` | 9/9 record checks met | #620 / 26,107 | Top 2.4% | Public-record checks (9/9) + monthly package downloads (Monthly download window as of 2026-12-07) | `0.8.0` | 2026-12-07 | 2026-12-16 | Source confirmed |
-| [TestedMCP](https://testedmcp.com/tools/mcp-behave/) | `structured_ld_json` | 100/100 | #13 / 69 (low-token cost in Security) | Top 18.8% | Automated install/handshake/docs/maintenance/license score; Security category ranked by low-token cost (Point-in-time test (2026-11-20)) | `0.4.2` | 2026-11-20 | 2026-12-16 | Source confirmed |
-| [AgentRank](https://agentrank-ai.com/tool/navid72m--mcp-behave/) | `official_api_and_ld_json` | 53.2/100 | #17,351 / 24,850 | Top 69.8% | Weighted GitHub & ecosystem signal composite (0-100) (Rolling GitHub snapshot (2026-12-12)) | — | 2026-12-12 | 2026-12-16 | Source confirmed |
-| [GetMCPIndex](https://getmcpindex.com/s/io-github-navid72m-mcp-behave) | `structured_ld_json_and_html` | 431 npm/wk | #1,023 / 3,179 | Top 32.2% | 7-day npm package download count (7-day window ending 2026-12-10) | `0.8.0` | 2026-12-10 | 2026-12-16 | Source confirmed |
+| [ProtocolProbe](https://protocolprobe.com/mcp/servers/io.github.navid72m/mcp-behave) | `official_api` | 9/9 record checks met | #620 / 26,107 | Top 2.4% | Public-record checks (9/9) + monthly package downloads (Monthly download window as of 2026-12-07) | `0.8.0` | 2026-12-07 | 2026-12-21 | **Stale** (last confirmed 2026-12-16) |
+| [TestedMCP](https://testedmcp.com/tools/mcp-behave/) | `structured_ld_json` | 100/100 | #13 / 72 (low-token cost in Security) | Top 18.1% | Automated install/handshake/docs/maintenance/license score; Security category ranked by low-token cost (Point-in-time test (2026-11-20)) | `0.4.2` | 2026-11-20 | 2026-12-21 | Source confirmed |
+| [AgentRank](https://agentrank-ai.com/tool/navid72m--mcp-behave/) | `official_api_and_ld_json` | 53.6/100 | #15,651 / 24,847 | Top 63.0% | Weighted GitHub & ecosystem signal composite (0-100) (Rolling GitHub snapshot (2026-12-16)) | — | 2026-12-16 | 2026-12-21 | Source confirmed |
+| [GetMCPIndex](https://getmcpindex.com/s/io-github-navid72m-mcp-behave) | `structured_ld_json_and_html` | 404 npm/wk | #1,482 / 3,333 | Top 44.5% | 7-day npm package download count (7-day window ending 2026-12-17) | `0.8.0` | 2026-12-17 | 2026-12-21 | Source confirmed |
 
 ### Additional Breakdowns
 
@@ -28,13 +28,13 @@ For rankings that do not have official ranking badge endpoints, local SVG badges
 - `all_checks`: #182 of 2,227 · Top 8.2% · 6,482 package_downloads
 
 **TestedMCP:**
-- `low_token_security`: #13 of 69 · Top 18.8%
-- `low_token_overall`: #104 of 1,219 · Top 8.5%
-- `listed_servers_catalog`: 4,676 total
+- `low_token_security`: #13 of 72 · Top 18.1%
+- `low_token_overall`: #110 of 1,271 · Top 8.7%
+- `listed_servers_catalog`: 5,207 total
 
 **GetMCPIndex:**
-- `weekly_npm_installs`: #1,023 of 3,179 · Top 32.2% · 431 npm_downloads_per_week
-- `directory_listed_servers`: 39,803 total
+- `weekly_npm_installs`: #1,482 of 3,333 · Top 44.5% · 404 npm_downloads_per_week
+- `directory_listed_servers`: 41,460 total
 
 ## Methodologies & Data Sources
 
@@ -65,6 +65,7 @@ For any 1-based rank $r$ in a ranked population of size $N$ (with $1 \le r \le N
 
 | Timestamp (UTC) | ProtocolProbe | TestedMCP | AgentRank | GetMCPIndex |
 | --- | --- | --- | --- | --- |
+| `2026-12-21T13:48:20Z` | 9/9 record checks met #620/26,107 (stale) | 100/100 #13/72 | 53.6/100 #15,651/24,847 | 404 npm/wk #1,482/3,333 |
 | `2026-12-16T08:13:47Z` | 9/9 record checks met #620/26,107 | 100/100 #13/69 | 53.2/100 #17,351/24,850 | 431 npm/wk #1,023/3,179 |
 | `2026-12-16T08:12:15Z` | 9/9 record checks met #620/26,107 | 100/100 #13/69 | 53.2/100 #17,351/24,850 | 431 npm/wk #1,023/3,179 |
 | `2026-12-16T08:07:33Z` | 9/9 record checks met #620/26,107 | 100/100 | 53.2/100 #17,351/24,850 | 431 npm/wk #1,023/3,179 |
