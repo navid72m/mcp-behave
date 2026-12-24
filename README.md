@@ -233,7 +233,7 @@ See [Security policy](SECURITY.md), [Validation](VALIDATION.md), and [Benchmarks
 ## Community and recognition
 
 - **Package registries:** [PyPI (`mcp-behave`)](https://pypi.org/project/mcp-behave/) · [npm launcher (`mcp-behave`)](https://www.npmjs.com/package/mcp-behave)
-- **MCP directories:** [Official MCP Registry (`io.github.navid72m/mcp-behave`)](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.navid72m/mcp-behave) · [Glama](https://glama.ai/mcp/servers/navid72m/mcp-behave) · [Serverdex](https://serverdex.io/server/io-github-navid72m-mcp-behave) *(directory listings reflect availability, not endorsement)*
+- **MCP directories:** [Official MCP Registry (`io.github.navid72m/mcp-behave`)](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.navid72m/mcp-behave) · [Tenable CyberAgents Exchange](https://exchange.tenable.com/mcp-servers/mcp-behave/) · [Glama](https://glama.ai/mcp/servers/navid72m/mcp-behave) · [Serverdex](https://serverdex.io/server/io-github-navid72m-mcp-behave) *(directory listings reflect availability, not endorsement)*
 - **OpenSSF Best Practices:** [Project 17655](https://www.bestpractices.dev/projects/17655) *(in progress — 94%)*
 - **Community:** [GitHub Discussions](https://github.com/navid72m/mcp-behave/discussions) · [Issue tracker](https://github.com/navid72m/mcp-behave/issues) · [Support guide](SUPPORT.md) · [Star on GitHub](https://github.com/navid72m/mcp-behave)
 
