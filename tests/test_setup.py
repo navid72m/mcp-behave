@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import mcp_behave
 from mcp_behave import setup
 from mcp_behave.install import is_server_wrapped, unwrap_server_definition, extract_wrapper_options
 
@@ -229,3 +230,77 @@ def test_uvx_legacy_no_delimiter():
 
 def test_malformed_args_do_not_crash():
     assert not is_server_wrapped({'command': 'uvx', 'args': [None, 'wrap', 'x']})
+
+
+def _no_uvx(monkeypatch):
+    lookups = []
+
+    def which(name, *args, **kwargs):
+        lookups.append(name)
+        return None
+
+    monkeypatch.setattr(setup.shutil, 'which', which)
+    return lookups
+
+
+def _fake_python(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('')
+    return path
+
+
+def test_choose_launcher_prefers_absolute_uvx_with_version_pin(tmp_path, monkeypatch):
+    lookups = []
+
+    def which(name, *args, **kwargs):
+        lookups.append(name)
+        return 'bin/uvx' if name == 'uvx' else None
+
+    monkeypatch.setattr(setup.shutil, 'which', which)
+    monkeypatch.chdir(tmp_path)
+    launcher = setup.choose_launcher()
+    assert lookups == ['uvx']
+    assert launcher.command == str(tmp_path / 'bin' / 'uvx')
+    assert Path(launcher.command).is_absolute()
+    assert launcher.prefix == (f'mcp-behave@{mcp_behave.__version__}',)
+    assert launcher.args('serve') == [f'mcp-behave@{mcp_behave.__version__}', 'serve']
+
+
+def test_choose_launcher_falls_back_to_persistent_python(tmp_path, monkeypatch):
+    lookups = _no_uvx(monkeypatch)
+    python = _fake_python(tmp_path / 'venv' / 'bin' / 'python')
+    monkeypatch.setattr(setup.sys, 'executable', str(python))
+    launcher = setup.choose_launcher()
+    assert lookups == ['uvx']
+    assert launcher == setup.Launcher(str(python), ('-m', 'mcp_behave.cli'))
+
+
+def test_choose_launcher_keeps_venv_python_symlink(tmp_path, monkeypatch):
+    _no_uvx(monkeypatch)
+    base = _fake_python(tmp_path / 'base' / 'bin' / 'python3')
+    link = tmp_path / 'venv' / 'bin' / 'python'
+    link.parent.mkdir(parents=True)
+    link.symlink_to(base)
+    monkeypatch.setattr(setup.sys, 'executable', str(link))
+    assert setup.choose_launcher().command == str(link)
+
+
+@pytest.mark.parametrize('executable', ['', 'missing/bin/python'])
+def test_choose_launcher_rejects_missing_interpreter(tmp_path, monkeypatch, executable):
+    _no_uvx(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(setup.sys, 'executable', executable)
+    with pytest.raises(setup.SetupError, match='No persistent Python launcher'):
+        setup.choose_launcher()
+
+
+@pytest.mark.parametrize('parts', [
+    ('uv', 'archive-v0', 'abc123', 'bin', 'python'),
+    ('uv', 'cache', 'builds-v0', '.tmpXYZ', 'bin', 'python'),
+])
+def test_choose_launcher_rejects_transient_uv_cache_interpreter(tmp_path, monkeypatch, parts):
+    _no_uvx(monkeypatch)
+    python = _fake_python(tmp_path.joinpath(*parts))
+    monkeypatch.setattr(setup.sys, 'executable', str(python))
+    with pytest.raises(setup.SetupError, match='uvx not found on PATH'):
+        setup.choose_launcher()
