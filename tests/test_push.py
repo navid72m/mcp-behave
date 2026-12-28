@@ -187,3 +187,103 @@ def test_missing_token_with_cleared_env_returns_2_without_posting(monkeypatch, t
     assert rc == 2
     err = capsys.readouterr().err
     assert "--token" in err
+
+SYNTHETIC_TOKEN = "synthetic-upload-token-123456789"
+SYNTHETIC_DASHBOARD = "https://dashboard.invalid/"
+
+
+class _RecordingPost:
+    """Stand-in for push._post that records its arguments and returns a canned response."""
+
+    def __init__(self, status, body):
+        self.status = status
+        self.body = body
+        self.calls = []
+
+    def __call__(self, url, token, payload, **kwargs):
+        self.calls.append({"url": url, "token": token, "payload": payload, "kwargs": kwargs})
+        return self.status, self.body
+
+
+def _run_upload(monkeypatch, tmp_path, fake_post):
+    monkeypatch.delenv("MCP_BEHAVE_DASHBOARD_URL", raising=False)
+    monkeypatch.delenv("MCP_BEHAVE_TOKEN", raising=False)
+    monkeypatch.setattr(push, "_post", fake_post)
+    f = tmp_path / "audit.json"
+    f.write_text(json.dumps(SAMPLE_REPORT))
+    return push.main(
+        [
+            str(f),
+            "--dashboard-url",
+            SYNTHETIC_DASHBOARD,
+            "--token",
+            SYNTHETIC_TOKEN,
+            "--server-name",
+            "server-fetch",
+            "--category",
+            "network",
+        ]
+    )
+
+
+def _expected_payload():
+    return push.build_payload(
+        SAMPLE_REPORT,
+        server_name="server-fetch",
+        description=None,
+        github_url=None,
+        npm_package=None,
+        author=None,
+        category="network",
+        transport="stdio",
+    )
+
+
+def _assert_single_post(fake_post):
+    assert len(fake_post.calls) == 1
+    call = fake_post.calls[0]
+    assert call["url"] == "https://dashboard.invalid/api/audits"
+    assert call["token"] == SYNTHETIC_TOKEN
+    assert call["payload"] == _expected_payload()
+
+
+def test_successful_upload_returns_0_and_prints_json(monkeypatch, tmp_path, capsys):
+    response = {"id": "audit-1", "server": "server-fetch", "status": "findings"}
+    fake_post = _RecordingPost(201, response)
+
+    rc = _run_upload(monkeypatch, tmp_path, fake_post)
+
+    assert rc == 0
+    _assert_single_post(fake_post)
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == response
+    assert captured.err == ""
+    assert SYNTHETIC_TOKEN not in captured.out
+
+
+def test_rejected_upload_with_json_body_returns_1(monkeypatch, tmp_path, capsys):
+    fake_post = _RecordingPost(401, {"error": "invalid token"})
+
+    rc = _run_upload(monkeypatch, tmp_path, fake_post)
+
+    assert rc == 1
+    _assert_single_post(fake_post)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "HTTP 401" in captured.err
+    assert '"error": "invalid token"' in captured.err
+    assert SYNTHETIC_TOKEN not in captured.err
+
+
+def test_rejected_upload_with_text_body_returns_1(monkeypatch, tmp_path, capsys):
+    fake_post = _RecordingPost(502, "Bad Gateway")
+
+    rc = _run_upload(monkeypatch, tmp_path, fake_post)
+
+    assert rc == 1
+    _assert_single_post(fake_post)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "HTTP 502" in captured.err
+    assert "Bad Gateway" in captured.err
+    assert SYNTHETIC_TOKEN not in captured.err
